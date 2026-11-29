@@ -49,6 +49,14 @@ MERGE_GAP_SEC = 1.0      # 区間の間がこれ未満ならつなぐ
 MIN_TOTAL_SEC = 15.0     # 総尺の下限（これ未満ならしきい値を下げて広げる）
 FALLBACK_XP_REF = 200.0  # 期待値表に無い車両の基準
 
+# ランダム枠（2026-11-29）: 上位の区間だけだと「全部当たる」動画になり、外れの緊張感がない。
+# 総尺の一部を、ダメージを与えられなかった射撃（外れ・非貫通）の場面からランダムに選ぶ。
+# どれを選ぶかは録画ファイル名から決まる（作り直しても同じ）。選んだ区間は記録しておき、
+# 視聴維持率の分析で「下位の場面を混ぜると離脱が増えるか」を比べる
+EXPLORE_RATIO = 0.22     # 総尺のうちランダム枠に回す割合
+EXPLORE_POST_SEC = 3.0   # 外れた射撃の後に残す秒数（着弾・弾かれる瞬間まで）
+MISS_WINDOW_SEC = 3.0    # 射撃からこの秒数以内にダメージを与えた命中が無ければ「外れ」
+
 
 @dataclass
 class HeatInput:
@@ -102,6 +110,8 @@ def heat_inputs(data: dict, rec_start_epoch: float) -> list[HeatInput] | None:
             dmg = float(e.get("damage") or 0)
             if dmg > 0:
                 out.append(HeatInput(ts, DRAMA_PER_DAMAGE_TAKEN * dmg, "taken"))
+        elif et == "shot":
+            out.append(HeatInput(ts, 0.0, "shot"))   # 熱は足さない（ランダム枠の候補探し用）
     out += _blind_kill_inputs(data, rec_start_epoch)
     return sorted(out, key=lambda h: h.timestamp)
 
@@ -239,6 +249,72 @@ def select_segments(curve: HeatCurve, max_total: float, min_total: float = MIN_T
     return segs, round(threshold, 4)
 
 
+def _merge(segs: list[tuple[float, float]], gap: float = MERGE_GAP_SEC) -> list[tuple[float, float]]:
+    """重なる・間が gap 未満の区間をつなぐ（時系列順）。"""
+    out: list[tuple[float, float]] = []
+    for a, b in sorted(segs):
+        if out and a < out[-1][1] + gap:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return [(round(a, 2), round(b, 2)) for a, b in out]
+
+
+def miss_candidates(curve: HeatCurve, exclude: list[tuple[float, float]],
+                    lead: float = LEAD_SEC, post: float = EXPLORE_POST_SEC,
+                    window: float = MISS_WINDOW_SEC) -> list[tuple[float, float]]:
+    """
+    ランダム枠の候補: ダメージを与えられなかった射撃（射撃から window 秒以内に
+    ダメージのある命中が無い = 外れ・非貫通）の場面 [射撃 - lead, 射撃 + post]。
+    exclude（すでに選んだ区間）に入っている射撃は除く。近い射撃どうしはつなぐ。
+    """
+    damaging = [h.timestamp for h in curve.inputs if h.kind in ("hit", "damage")]
+    end_limit = len(curve.values) * curve.dt
+    segs = []
+    for h in curve.inputs:
+        if h.kind != "shot":
+            continue
+        s = h.timestamp
+        if any(s <= d <= s + window for d in damaging):
+            continue
+        if any(a <= s <= b for a, b in exclude):
+            continue
+        segs.append((max(0.0, s - lead), min(end_limit, s + post)))
+    return _merge(segs)
+
+
+def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
+                            ratio: float = EXPLORE_RATIO, **kwargs
+                            ) -> tuple[list[tuple[float, float]], float, list[tuple[float, float]]]:
+    """
+    上位の区間（select_segments）＋ランダム枠。上位は総尺の (1 - ratio) までで選び、
+    残りを外れた射撃の場面からランダムに埋める。上位がしきい値だけで尺に届かない
+    （上限なし版）ときは、上位の長さに対して同じ割合ぶんを足す。
+    候補が無い・どれも入らないなら上位だけで尺いっぱいまで選ぶ（今までと同じ）。
+    最後に重なる・近い区間を1つにまとめる。
+    Returns: (区間, しきい値, ランダム枠で選んだ区間)
+    """
+    import random
+    if ratio > 0:
+        top, th = select_segments(curve, max_total * (1 - ratio), **kwargs)
+        cands = miss_candidates(curve, top)
+        room = min(max_total - _total(top), _total(top) * ratio / (1 - ratio))
+        rng = random.Random(seed)
+        rng.shuffle(cands)
+        picked = []
+        for a, b in cands:
+            if b - a <= room:
+                picked.append((a, b))
+                room -= b - a
+        if picked:
+            # 上位を、ランダム枠を除いた残りの尺いっぱいまで選び直す（上限ありの版で尺が余らないように）
+            top, th = select_segments(curve, max_total - _total(picked), **kwargs)
+            picked = [p for p in picked if not any(a <= p[0] and p[1] <= b for a, b in top)]
+            return _merge(top + picked), th, sorted(picked)
+    top, th = select_segments(curve, max_total, **kwargs)
+    return top, th, []
+
+
 # ---------------------------------------------------------------------------
 # 確認用のグラフ画像（OpenCV で描く。matplotlib は使わない）
 # ---------------------------------------------------------------------------
@@ -250,7 +326,8 @@ _KIND_COLORS = {  # BGR
 
 
 def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold: float,
-               out_path: Path, width: int = 1600, height: int = 500) -> Path:
+               out_path: Path, width: int = 1600, height: int = 500,
+               explored: list[tuple[float, float]] | None = None) -> Path:
     import cv2
     pad_l, pad_r, pad_t, pad_b = 60, 20, 30, 50
     img = np.full((height, width, 3), 255, np.uint8)
@@ -266,6 +343,8 @@ def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold:
 
     for a, b in segments:
         cv2.rectangle(img, (x(a), pad_t), (x(b), pad_t + h), (210, 245, 210), -1)
+    for a, b in explored or []:   # ランダム枠（水色）
+        cv2.rectangle(img, (x(a), pad_t), (x(b), pad_t + h), (245, 225, 190), -1)
     for t in range(0, int(duration) + 1, 30):
         cv2.line(img, (x(t), pad_t + h), (x(t), pad_t + h + 5), (0, 0, 0), 1)
         cv2.putText(img, f"{t // 60}:{t % 60:02d}", (x(t) - 18, pad_t + h + 22),
@@ -280,12 +359,16 @@ def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold:
     cv2.putText(img, f"enter {threshold:.3f}", (pad_l + 5, y(threshold) - 6),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 200), 1, cv2.LINE_AA)
     for hi in curve.inputs:
+        if hi.kind == "shot":   # 射撃は短い縦線
+            cv2.line(img, (x(hi.timestamp), pad_t + h - 18), (x(hi.timestamp), pad_t + h - 11),
+                     (90, 90, 90), 1)
+            continue
         color = _KIND_COLORS.get(hi.kind, (120, 120, 120))
         cv2.circle(img, (x(hi.timestamp), pad_t + h - 6), 5 if hi.kind in ("kill", "blind_kill") else 3, color, -1)
     cv2.rectangle(img, (pad_l, pad_t), (pad_l + w, pad_t + h), (0, 0, 0), 1)
     total = _total(segments)
     cv2.putText(img, f"heat (1.0 = avg battle combat XP {curve.xp_ref:.0f})   "
-                     f"selected {len(segments)} segments / {total:.1f}s   "
+                     f"selected {len(segments)} segments / {total:.1f}s (light blue = random)   "
                      f"dots: red=kill purple=blind kill orange=damage gray=no-pen blue=taken",
                 (pad_l, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
     out_path = Path(out_path)

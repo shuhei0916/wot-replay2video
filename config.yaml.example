@@ -53,6 +53,7 @@ shorts:
   heat:                      # 見どころ曲線（src/heat.py）: mod v7 の記録がある録画はしきい値超えの区間を切り出す
     enabled: true            # false で従来の場面単位の選択に戻す。尺の上限（max_total_sec / length_test）は
                              # 上限として効く（超えるならしきい値を上げて絞る）
+    explore_ratio: 0.22      # 総尺のうち、外れた射撃（外れ・非貫通）の場面からランダムに選ぶ割合（0 で無効）
   length_test:               # 尺の A/B テスト（2026-11-27〜）: 録画ファイル名のハッシュで variants から1つ選ぶ
     enabled: true            # 視聴は尺に関係なく16〜26秒で離脱していたため、短尺と従来尺を同時期に混ぜて比べる
     variants: [40, 180]      # 2026-11-28〜: 40秒上限 vs 上限なし（180秒は YouTube Shorts の上限なので実質無制限。

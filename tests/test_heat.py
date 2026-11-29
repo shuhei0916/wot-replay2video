@@ -158,3 +158,47 @@ def test_blind_kill_adds_heat_with_average_damage():
     blind = [h for h in heat_inputs(data, REC) if h.kind == "blind_kill"]
     assert len(blind) == 1 and blind[0].timestamp == 40.0
     assert blind[0].xp == XP_PER_DAMAGE * 200 + XP_PER_KILL   # 平均ダメ200 + 撃破
+
+
+class TestExploration:
+    """ランダム枠: 外れた射撃の場面を総尺の一部に混ぜる（2026-11-29）。"""
+
+    def _curve(self):
+        from src.heat import heat_inputs as hi
+        data = _data([
+            {"t": 20, "type": "shot"}, {"t": 20.5, "type": "hit_dealt", "damage_factor": 50},
+            {"t": 20.5, "type": "damage_dealt", "damage": 400, "killed": True},
+            {"t": 60, "type": "shot"},                                              # 外れ
+            {"t": 100, "type": "shot"}, {"t": 100.6, "type": "hit_dealt", "damage_factor": 0},  # 非貫通
+            {"t": 140, "type": "shot"}, {"t": 140.4, "type": "hit_dealt", "damage_factor": 50},
+            {"t": 140.4, "type": "damage_dealt", "damage": 300, "killed": False},
+        ])
+        return build_curve(hi(data, REC), 180.0, xp_ref=150.0)
+
+    def test_candidates_are_shots_without_damage(self):
+        from src.heat import miss_candidates
+        cands = miss_candidates(self._curve(), exclude=[])
+        assert cands == [(57.5, 63.0), (97.5, 103.0)]
+        assert miss_candidates(self._curve(), exclude=[(55.0, 65.0)]) == [(97.5, 103.0)]
+
+    def test_adds_random_slot_within_budget_and_is_deterministic(self):
+        from src.heat import select_with_exploration
+        c = self._curve()
+        segs, _, picked = select_with_exploration(c, max_total=40.0, seed="rec_a", min_total=0.0)
+        assert len(picked) == 1 and picked[0] in [(57.5, 63.0), (97.5, 103.0)]
+        assert sum(b - a for a, b in segs) <= 40.0 + 1e-6
+        assert any(a <= picked[0][0] and picked[0][1] <= b for a, b in segs)
+        assert select_with_exploration(c, max_total=40.0, seed="rec_a", min_total=0.0) == (segs, _, picked)
+
+    def test_ratio_zero_or_no_candidates_falls_back(self):
+        from src.heat import select_with_exploration
+        c = self._curve()
+        assert select_with_exploration(c, 40.0, "x", ratio=0.0, min_total=0.0)[0] == \
+            select_segments(c, 40.0, min_total=0.0)[0]
+        hot = build_curve([HeatInput(30.0, 100.0, "damage")], 120.0, 100.0)   # 射撃の記録なし
+        segs, _, picked = select_with_exploration(hot, 40.0, "x", min_total=0.0)
+        assert picked == [] and segs == select_segments(hot, 40.0, min_total=0.0)[0]
+
+    def test_overlapping_pick_merges_into_one_segment(self):
+        from src.heat import _merge
+        assert _merge([(10.0, 20.0), (19.0, 25.0), (25.5, 30.0), (40.0, 45.0)]) == [(10.0, 30.0), (40.0, 45.0)]

@@ -408,6 +408,19 @@ def _totals_filter(totals: dict, start: float, duration: float) -> str:
                                 glows=ensure_totals_glow())
 
 
+def _write_selection(output_path: Path, segs, explored, threshold, budget) -> None:
+    """どの区間を選んだか（ランダム枠を含む）を <shorts>.selection.json に残す（視聴維持率の分析用）。"""
+    import json
+    try:
+        output_path.with_suffix(".selection.json").write_text(json.dumps({
+            "budget_sec": budget, "threshold": threshold,
+            "segments": [[a, b] for a, b in segs],
+            "explored": [[a, b] for a, b in explored],
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError as e:
+        print(f"  選択の記録を保存できませんでした: {e}")
+
+
 def make_shorts(
     video_path: Path,
     events: list[HighlightEvent],
@@ -453,10 +466,15 @@ def make_shorts(
     target_sec = min(tr_cfg.get("target_sec", 3.0), max(1.5, budget * 0.04))
     max_out_sec = min(tr_cfg.get("max_out_sec", 5.0), max(2.5, budget * 0.07))
 
+    explored: list[tuple[float, float]] = []   # ランダム枠で選んだ区間（src.heat）
+    explore_ratio = float(((load_config().get("shorts") or {}).get("heat") or {})
+                          .get("explore_ratio", 0.22))
+
     def choose(clip_budget: float):
         if heat is not None:
-            from src.heat import select_segments
-            segs, th = select_segments(heat, clip_budget)
+            from src.heat import select_with_exploration
+            segs, th, explored[:] = select_with_exploration(heat, clip_budget, seed=video_path.stem,
+                                                            ratio=explore_ratio)
             return [Scene(a, b, [e for e in events if a <= e.timestamp <= b]) for a, b in segs], th
         return select_scenes(events, max_total_sec=clip_budget), None
 
@@ -490,8 +508,13 @@ def make_shorts(
         segs = [(sc.start, sc.end) for sc in selected]
         print(f"  見どころ曲線: しきい値 {threshold:.3f} で {len(segs)} 区間 / "
               f"{sum(b - a for a, b in segs):.1f} 秒（熱の基準 {heat.xp_ref:.0f} XP）")
+        if explored:
+            print(f"  ランダム枠（外れた射撃）: {len(explored)} 区間 / "
+                  f"{sum(b - a for a, b in explored):.1f} 秒 "
+                  + ", ".join(f"{a:.0f}〜{b:.0f}s" for a, b in explored))
+        _write_selection(output_path, segs, explored, threshold, budget)
         try:
-            plot_curve(heat, segs, threshold, output_path.with_suffix(".heat.png"))
+            plot_curve(heat, segs, threshold, output_path.with_suffix(".heat.png"), explored=explored)
         except Exception as e:  # 確認用の画像なので失敗しても続行
             print(f"  見どころ曲線の画像を保存できませんでした: {e}")
 
