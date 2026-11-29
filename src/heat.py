@@ -463,11 +463,14 @@ _KIND_COLORS = {  # BGR
 
 
 def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], min_score: float,
-               out_path: Path, width: int = 1600, height: int = 500,
+               out_path: Path, width: int = 1600, height: int = 600,
                explored: list[tuple[float, float]] | None = None, seed: str = "") -> Path:
-    """確認用のグラフ: 撃ち合いごとの点数（棒）、選んだ区間（緑）、ランダム枠（水色）、出来事（点）。"""
+    """
+    確認用のグラフ: 撃ち合いごとの点数（枠）、選んだ区間（緑）、ランダム枠（水色）、出来事（点）。
+    下に凡例を描く（OpenCV は日本語を描けないので英語の短い表記）。
+    """
     import cv2
-    pad_l, pad_r, pad_t, pad_b = 60, 20, 30, 50
+    pad_l, pad_r, pad_t, pad_b = 60, 20, 30, 150
     img = np.full((height, width, 3), 255, np.uint8)
     w, h = width - pad_l - pad_r, height - pad_t - pad_b
     duration = len(curve.values) * curve.dt
@@ -504,14 +507,43 @@ def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], min_score:
         cv2.circle(img, (x(hi.timestamp), pad_t + h - 6), 5 if hi.kind in ("kill", "blind_kill") else 3, color, -1)
     cv2.rectangle(img, (pad_l, pad_t), (pad_l + w, pad_t + h), (0, 0, 0), 1)
     total = _total(segments)
-    cv2.putText(img, f"engagement score (1.0 = avg battle combat XP {curve.xp_ref:.0f}, "
-                     f"reload ~{estimate_reload(curve):.1f}s)   "
-                     f"selected {len(segments)} segments / {total:.1f}s (light blue = random)   "
-                     f"dots: red=kill purple=blind kill orange=damage gray=no-pen blue=taken",
-                (pad_l, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(img, f"selected {len(segments)} segments / {total:.1f}s   "
+                     f"score 1.0 = this tank's average combat XP per battle ({curve.xp_ref:.0f} XP)   "
+                     f"estimated reload {estimate_reload(curve):.1f}s",
+                (pad_l, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+    _draw_legend(img, pad_l, pad_t + h + 50)
     out_path = Path(out_path)
     cv2.imwrite(str(out_path), img)
     return out_path
+
+
+def _draw_legend(img, x0: int, y0: int) -> None:
+    """グラフの凡例（2行）。"""
+    import cv2
+    font, fs, col = cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0)
+
+    def text(x, y, s):
+        cv2.putText(img, s, (x, y + 5), font, fs, col, 1, cv2.LINE_AA)
+        return x + cv2.getTextSize(s, font, fs, 1)[0][0] + 28
+
+    # 1行目: 区間と枠
+    x, y = x0, y0
+    cv2.rectangle(img, (x, y - 9), (x + 26, y + 9), (210, 245, 210), -1)
+    x = text(x + 34, y, "selected (in the video)")
+    cv2.rectangle(img, (x, y - 9), (x + 26, y + 9), (245, 225, 190), -1)
+    x = text(x + 34, y, "random slot (missed / non-pen shot)")
+    cv2.rectangle(img, (x, y - 9), (x + 26, y + 9), (60, 60, 60), 1)
+    x = text(x + 34, y, "engagement (width = time span, height & number = score)")
+    cv2.line(img, (x, y), (x + 26, y), (0, 0, 200), 1, cv2.LINE_AA)
+    text(x + 34, y, "min score (lower ones are not selected)")
+    # 2行目: 出来事
+    x, y = x0, y0 + 32
+    cv2.line(img, (x + 13, y - 4), (x + 13, y + 3), (90, 90, 90), 1)
+    x = text(x + 34, y, "own shot")
+    for kind, label in (("damage", "damage dealt"), ("kill", "kill"), ("blind_kill", "kill (unspotted)"),
+                        ("no_damage_hit", "non-pen hit"), ("taken", "damage taken")):
+        cv2.circle(img, (x + 13, y), 5 if "kill" in kind else 4, _KIND_COLORS[kind], -1)
+        x = text(x + 34, y, label)
 
 
 def load_heat(recording_path: Path, type_comp_descr: int | None, duration: float) -> HeatCurve | None:
