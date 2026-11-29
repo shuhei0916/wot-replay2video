@@ -56,6 +56,9 @@ FALLBACK_XP_REF = 200.0  # 期待値表に無い車両の基準
 EXPLORE_RATIO = 0.22     # 総尺のうちランダム枠に回す割合
 EXPLORE_POST_SEC = 3.0   # 外れた射撃の後に残す秒数（着弾・弾かれる瞬間まで）
 MISS_WINDOW_SEC = 3.0    # 射撃からこの秒数以内にダメージを与えた命中が無ければ「外れ」
+# 初弾は必ず有効打（2026-11-29）: Shorts は最初の数秒で離脱が決まるので、動画の中で最初に
+# 見せる自分の射撃はダメージを与えたものにする。それより前の外れた射撃は動画に入れない
+MISS_CUT_AFTER_SEC = 1.0  # 最初の有効打の区間の頭を削るとき、外れた射撃の何秒後から始めるか
 
 
 @dataclass
@@ -260,27 +263,63 @@ def _merge(segs: list[tuple[float, float]], gap: float = MERGE_GAP_SEC) -> list[
     return [(round(a, 2), round(b, 2)) for a, b in out]
 
 
+def shot_outcomes(curve: HeatCurve, window: float = MISS_WINDOW_SEC) -> tuple[list[float], list[float]]:
+    """自分の射撃の時刻を (ダメージを与えた射撃, 与えられなかった射撃 = 外れ・非貫通) に分ける。"""
+    damaging = [h.timestamp for h in curve.inputs if h.kind in ("hit", "damage")]
+    good, miss = [], []
+    for h in curve.inputs:
+        if h.kind == "shot":
+            s = h.timestamp
+            (good if any(s <= d <= s + window for d in damaging) else miss).append(s)
+    return good, miss
+
+
 def miss_candidates(curve: HeatCurve, exclude: list[tuple[float, float]],
                     lead: float = LEAD_SEC, post: float = EXPLORE_POST_SEC,
-                    window: float = MISS_WINDOW_SEC) -> list[tuple[float, float]]:
+                    window: float = MISS_WINDOW_SEC, after: float = 0.0) -> list[tuple[float, float]]:
     """
     ランダム枠の候補: ダメージを与えられなかった射撃（射撃から window 秒以内に
     ダメージのある命中が無い = 外れ・非貫通）の場面 [射撃 - lead, 射撃 + post]。
-    exclude（すでに選んだ区間）に入っている射撃は除く。近い射撃どうしはつなぐ。
+    exclude（すでに選んだ区間）に入っている射撃と、after より前の射撃は除く。近い射撃どうしはつなぐ。
     """
-    damaging = [h.timestamp for h in curve.inputs if h.kind in ("hit", "damage")]
     end_limit = len(curve.values) * curve.dt
     segs = []
-    for h in curve.inputs:
-        if h.kind != "shot":
-            continue
-        s = h.timestamp
-        if any(s <= d <= s + window for d in damaging):
-            continue
-        if any(a <= s <= b for a, b in exclude):
+    for s in shot_outcomes(curve, window)[1]:
+        if s < after or any(a <= s <= b for a, b in exclude):
             continue
         segs.append((max(0.0, s - lead), min(end_limit, s + post)))
     return _merge(segs)
+
+
+def _first_damaging_shot(curve: HeatCurve, segs: list[tuple[float, float]]) -> float | None:
+    good = shot_outcomes(curve)[0]
+    inside = [s for s in good if any(a <= s <= b for a, b in segs)]
+    return min(inside) if inside else None
+
+
+def open_with_damaging_shot(curve: HeatCurve, segs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """
+    動画の中で最初に見せる自分の射撃を有効打（ダメージを与えた射撃）にする。最初の有効打より
+    前の区間のうち、外れた射撃を含むものは落とし、有効打を含む区間は外れた射撃の後から始める。
+    自分の射撃が無い区間（撃たれているだけ等）はそのまま。有効打が1つも無ければ変えない。
+    """
+    first = _first_damaging_shot(curve, segs)
+    if first is None:
+        return segs
+    misses = [s for s in shot_outcomes(curve)[1] if s < first]
+    out = []
+    for a, b in segs:
+        before = [m for m in misses if a <= m <= b]
+        if b < first:
+            if not before:
+                out.append((a, b))
+        elif a <= first:
+            if before:
+                a = round(min(max(before) + MISS_CUT_AFTER_SEC, first - 0.5), 2)
+            out.append((a, b))
+        else:
+            out.append((a, b))
+    return out
 
 
 def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
@@ -291,13 +330,15 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
     残りを外れた射撃の場面からランダムに埋める。上位がしきい値だけで尺に届かない
     （上限なし版）ときは、上位の長さに対して同じ割合ぶんを足す。
     候補が無い・どれも入らないなら上位だけで尺いっぱいまで選ぶ（今までと同じ）。
-    最後に重なる・近い区間を1つにまとめる。
+    最後に重なる・近い区間を1つにまとめ、初弾が有効打になるように頭を整える
+    （open_with_damaging_shot。ランダム枠の候補も最初の有効打より後だけ）。
     Returns: (区間, しきい値, ランダム枠で選んだ区間)
     """
     import random
     if ratio > 0:
         top, th = select_segments(curve, max_total * (1 - ratio), **kwargs)
-        cands = miss_candidates(curve, top)
+        # 最初の有効打より後の外れだけを候補にする（初弾は有効打）
+        cands = miss_candidates(curve, top, after=_first_damaging_shot(curve, top) or 0.0)
         room = min(max_total - _total(top), _total(top) * ratio / (1 - ratio))
         rng = random.Random(seed)
         rng.shuffle(cands)
@@ -310,9 +351,11 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
             # 上位を、ランダム枠を除いた残りの尺いっぱいまで選び直す（上限ありの版で尺が余らないように）
             top, th = select_segments(curve, max_total - _total(picked), **kwargs)
             picked = [p for p in picked if not any(a <= p[0] and p[1] <= b for a, b in top)]
-            return _merge(top + picked), th, sorted(picked)
+            segs = open_with_damaging_shot(curve, _merge(top + picked))
+            picked = [p for p in picked if any(a <= p[0] and p[1] <= b for a, b in segs)]
+            return segs, th, sorted(picked)
     top, th = select_segments(curve, max_total, **kwargs)
-    return top, th, []
+    return open_with_damaging_shot(curve, top), th, []
 
 
 # ---------------------------------------------------------------------------

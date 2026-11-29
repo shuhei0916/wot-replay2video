@@ -202,3 +202,44 @@ class TestExploration:
     def test_overlapping_pick_merges_into_one_segment(self):
         from src.heat import _merge
         assert _merge([(10.0, 20.0), (19.0, 25.0), (25.5, 30.0), (40.0, 45.0)]) == [(10.0, 30.0), (40.0, 45.0)]
+
+
+class TestOpenWithDamagingShot:
+    """初弾は必ず有効打（2026-11-29）。"""
+
+    def _curve(self, events, dur=120.0):
+        from src.heat import heat_inputs as hi
+        return build_curve(hi(_data(events), REC), dur, xp_ref=150.0)
+
+    def test_drops_earlier_segment_with_miss_and_trims_first_hit_segment(self):
+        from src.heat import open_with_damaging_shot
+        c = self._curve([
+            {"t": 10, "type": "shot"}, {"t": 10.5, "type": "hit_dealt", "damage_factor": 0},  # 非貫通
+            {"t": 30, "type": "hit_taken", "damage": 300},                                    # 撃たれただけ
+            {"t": 50, "type": "shot"},                                                         # 外れ
+            {"t": 53, "type": "shot"}, {"t": 53.4, "type": "hit_dealt", "damage_factor": 50},
+            {"t": 53.4, "type": "damage_dealt", "damage": 400, "killed": False},
+            {"t": 80, "type": "shot"},                                                         # 後の外れは残る
+        ])
+        segs = [(7.5, 14.0), (27.5, 34.0), (47.5, 60.0), (77.5, 83.0)]
+        assert open_with_damaging_shot(c, segs) == [(27.5, 34.0), (51.0, 60.0), (77.5, 83.0)]
+
+    def test_no_damaging_shot_keeps_segments(self):
+        from src.heat import open_with_damaging_shot
+        c = self._curve([{"t": 10, "type": "shot"}, {"t": 10.5, "type": "hit_dealt", "damage_factor": 0}])
+        assert open_with_damaging_shot(c, [(7.5, 14.0)]) == [(7.5, 14.0)]
+
+    def test_random_slot_never_before_first_damaging_shot(self):
+        from src.heat import select_with_exploration, shot_outcomes
+        c = self._curve([
+            {"t": 15, "type": "shot"},                                                         # 外れ（最初）
+            {"t": 40, "type": "shot"}, {"t": 40.3, "type": "hit_dealt", "damage_factor": 50},
+            {"t": 40.3, "type": "damage_dealt", "damage": 500, "killed": True},
+            {"t": 90, "type": "shot"},                                                         # 外れ（後）
+        ], dur=150.0)
+        for seed in ("a", "b", "c", "d"):
+            segs, _, picked = select_with_exploration(c, 40.0, seed, min_total=0.0)
+            good, miss = shot_outcomes(c)
+            shown = sorted(s for s in good + miss if any(a <= s <= b for a, b in segs))
+            assert shown and shown[0] in good
+            assert all(a > 40 for a, _ in picked)
