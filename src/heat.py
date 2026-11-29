@@ -224,7 +224,8 @@ def hot_segments(curve: HeatCurve, threshold: float, lead: float = LEAD_SEC,
     times = [h.timestamp for h in curve.inputs]
     for a, b in raw:
         if post_seed is not None:
-            last = max((ts for ts in times if a <= ts <= b), default=None)
+            # 曲線は dt 刻みなので、区間の頭はその出来事の時刻より最大 dt 遅れる（1刻みぶん広げて探す）
+            last = max((ts for ts in times if a - curve.dt <= ts <= b), default=None)
             if last is not None:
                 b = min(b, last + post_sec(post_seed, last))
         a, b = max(0.0, a - lead), min(end_limit, b + tail)

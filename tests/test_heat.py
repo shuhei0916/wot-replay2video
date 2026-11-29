@@ -267,3 +267,11 @@ class TestPost:
         c = build_curve([HeatInput(10.0, 0.0, "shot"), HeatInput(10.4, 50.0, "hit")], 60.0, 100.0)
         assert _hold_first_shot(c, [(7.5, 12.0)]) == [(7.5, 13.3)]
         assert _hold_first_shot(c, [(7.5, 15.0)]) == [(7.5, 15.0)]
+
+
+def test_post_trims_even_when_event_is_just_before_grid_start():
+    # 撃破 276.26 秒: 曲線の区間は 276.3 秒から始まる（0.1秒刻み）。それでも余韻で切り詰める
+    from src.heat import post_sec
+    c = build_curve([HeatInput(276.26, 85.0, "kill")], 400.0, xp_ref=200.0)
+    (a, b), = hot_segments(c, threshold=0.2, post_seed="rec")
+    assert b <= 276.26 + post_sec("rec", 276.26) + 0.01
