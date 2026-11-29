@@ -35,7 +35,7 @@ SPEED_SPAN_SEC = 5.0
 BEFORE_SEC = 20.0
 AFTER_SEC = 30.0
 NEAR_B_M = 50.0          # 移動後の熱を数えるとき、自車が B の中心からこの距離以内にいること
-MIN_AFTER_HEAT = 0.1     # 移動後の熱の下限（heat.THRESHOLD と同じ: 見どころになる撃ち合い）
+MIN_AFTER_HEAT = 0.1     # 移動後の熱の下限（heat.MIN_SCORE と同じ値: 見どころになる撃ち合い）
 MIN_GAIN = 0.05          # 移動前からの上がり幅の下限
 
 CONTRIB_KINDS = ("hit", "damage", "kill", "blind_kill", "assist")

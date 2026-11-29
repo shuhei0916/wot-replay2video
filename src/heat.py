@@ -1,17 +1,24 @@
 """
-見どころ曲線（ヒート制）: 横軸=録画の時間、縦軸=その瞬間がどれだけ「アツいか」。
+見どころの選び方（2026-11-30 に「撃ち合い単位」へ作り直し）。
 
-出来事（与ダメ・命中・撃破・被弾）があると熱が上がり、何もなければ指数的に冷めていく。
-撃ち合いが続くと冷めきる前に熱が積み上がり、長い山になる。熱がしきい値を超えている
-区間（+ 頭に照準の溜め）を Shorts に切り出す。場面の選択・長さ・まとめが1本の曲線で決まる。
+1. 自分の出来事（射撃・命中・与ダメ・撃破・被弾）を時刻順に並べ、間隔が
+   「装填時間 + GROUP_MARGIN_SEC」以内のものを1つの撃ち合いにまとめる。装填時間はその試合の
+   射撃間隔から推定する（estimate_reload）。装填の長い車両でも同じ撃ち合いの射撃が分かれない。
+2. 撃ち合いの区間 = 最初の出来事の LEAD_SEC 前（照準の溜め）〜 最後の出来事の 2.5±1 秒後（余韻）。
+3. 点数 = 撃ち合いの中の経験値の合計 ÷ その車両の平均的な1戦の戦闘経験値。
+4. 試合で最初の有効打の撃ち合いを先に確保し（初弾マップで初期位置を見せるため）、
+   残りを点数の高い順に尺いっぱいまで選ぶ。
+   その後ランダム枠（外れた射撃）、初弾が有効打になるように頭を整える処理が続く。
 
-熱の量は WoT の経験値の推定値を土台にする（有志の線形回帰、15万リプレイ、R²=0.88:
+以前（〜2026-11-29）は、出来事で上がり半減期5秒で冷める「熱の曲線」をしきい値で切っていた。
+装填の長い車両では次の射撃までに冷めて撃ち合いが分かれ、良い場面ほど余韻が長く、
+しきい値・ヒステリシス・二分探索と仕組みも複雑だった。曲線（build_curve）は陣地転換の判定
+（src.reposition）と確認用のグラフにだけ残る。
+
+点数は WoT の経験値の推定値を土台にする（有志の線形回帰、15万リプレイ、R²=0.88:
 reddit r/WorldofTanks 92c3c4 "Approximate XP calculation values"）。経験値に出ない
-映像としての見どころ（撃破の決定的瞬間・非貫通・被弾）は DRAMA_* で足す。
-
-車両の Tier による差（高 Tier ほどダメージが大きく熱が高くなる）は、その車両の平均的な
-1戦の戦闘経験値（WN8 期待値表の expDamage / expFrag / expSpot から換算）で割って揃える。
-つまり熱 1.0 = 「この車両の平均的な1戦ぶんの戦闘経験値」。
+映像としての見どころ（非貫通・被弾）は DRAMA_* で足す。
+点数 1.0 = 「この車両の平均的な1戦ぶんの戦闘経験値」（WN8 期待値表から換算）。
 
 前提: mod v7 の hit_dealt / damage_dealt がある録画。無ければ None を返し、
 呼び出し側は従来の場面単位の選択（edit_video.select_scenes）を使う。
@@ -34,26 +41,26 @@ DRAMA_KILL = 0.0               # 撃破の上乗せ（2026-11-27: 経験値ど�
 DRAMA_NO_DAMAGE_HIT = 5.0      # 非貫通・跳弾（当たったが抜けない「溜め」）
 DRAMA_PER_DAMAGE_TAKEN = 0.05  # 被弾（受けたダメージ1あたり。与ダメの半分）
 
-# 曲線と切り出し
+# 曲線（陣地転換の判定と確認用のグラフ用）
 DT = 0.1                 # 曲線の刻み（秒）
 HALF_LIFE_SEC = 5.0      # 熱が半分に冷めるまでの秒数
-THRESHOLD = 0.1          # 入るしきい値: 熱がこれを超えた山を見どころとみなす（熱 = 平均的な
-                         # 1戦の戦闘経験値に対する割合。T29 では普通の命中1発で約0.2）
-EXIT_RATIO = 0.6         # 出るしきい値 = 入るしきい値 × これ。区間は熱がここを下回るまで続く
-                         # （0.5 だと T29 の近い撃破2つが間の命中とつながり28秒の1区間になって40秒版から落ちた）
-                         # （ヒステリシス。入るぎりぎりの山でも約3.7秒は熱が残り、細切れにならない）
-MIN_THRESHOLD = 0.03     # 総尺が下限に届かないとき、ここまでしきい値を下げてよい
-LEAD_SEC = 2.5           # 区間の頭に足す照準の溜め（熱は出来事の瞬間に跳ね上がるため）
-TAIL_SEC = 0.0           # 区間の終わりに足す余韻。射撃後の長さは熱の冷め方と出るしきい値で決まるので
-                         # 足さない（2026-11-28。役割が重なっていた）
+
+# 撃ち合いと切り出し
+GROUP_MARGIN_SEC = 3.0   # 出来事の間隔が「装填時間 + これ」以内なら同じ撃ち合い
+FALLBACK_RELOAD_SEC = 10.0  # 射撃が少なくて装填時間を推定できないとき
+MAX_SEGMENT_RATIO = 0.35  # 1区間の長さの上限（総尺に対する割合）。超える撃ち合いは間隔の大きいところで分ける
+                          # （40秒版で、待ちを含む27秒の撃ち合い1つが尺の大半を占めていた）
+FIRST_HIT_RATIO = 0.25    # 先に確保する「最初の有効打」の部分の長さの上限（総尺に対する割合）
+MIN_SCORE = 0.1          # 点数がこれ未満の撃ち合いは選ばない（T29 の普通の命中1発で約0.2）
+MIN_SCORE_FLOOR = 0.03   # 総尺が MIN_TOTAL_SEC に届かないとき、ここまで下げてよい
+LEAD_SEC = 2.5           # 区間の頭に足す照準の溜め
 MERGE_GAP_SEC = 1.0      # 区間の間がこれ未満ならつなぐ
-# 余韻（2026-11-29 改）: 区間の終わりは「熱が冷めるまで」ではなく、区間の最後の出来事から
-# POST_BASE_SEC ± POST_JITTER_SEC 秒（撃破かどうかにかかわらず。毎回同じ長さだと単調なのでランダム）。
-# 以前は熱が冷めて出るしきい値を下回るまでで、良い場面ほど余韻が長く（8〜15秒）なっていた
+# 余韻（2026-11-29）: 区間の最後の出来事から POST_BASE_SEC ± POST_JITTER_SEC 秒
+# （撃破かどうかにかかわらず。毎回同じ長さだと単調なのでランダム）
 POST_BASE_SEC = 2.5
 POST_JITTER_SEC = 1.0
 FIRST_SHOT_HOLD_SEC = 3.3  # 動画で最初に見せる射撃の後は、初弾マップ（約3秒）を見せ終わるまで残す
-MIN_TOTAL_SEC = 15.0     # 総尺の下限（これ未満ならしきい値を下げて広げる）
+MIN_TOTAL_SEC = 15.0     # 総尺の下限（これ未満なら点数の下限を下げて広げる）
 FALLBACK_XP_REF = 200.0  # 期待値表に無い車両の基準
 
 # ランダム枠（2026-11-29）: 上位の区間だけだと「全部当たる」動画になり、外れの緊張感がない。
@@ -193,90 +200,134 @@ def post_sec(seed: str, t: float) -> float:
     return round(POST_BASE_SEC + POST_JITTER_SEC * (2 * u - 1), 2)
 
 
-def hot_segments(curve: HeatCurve, threshold: float, lead: float = LEAD_SEC,
-                 tail: float = TAIL_SEC, gap: float = MERGE_GAP_SEC,
-                 exit_ratio: float = EXIT_RATIO, post_seed: str | None = None) -> list[tuple[float, float]]:
+OWN_KINDS = ("shot", "hit", "damage", "kill", "blind_kill", "no_damage_hit", "taken")
+
+
+@dataclass
+class Engagement:
+    start: float     # 区間の始まり（最初の出来事 - LEAD_SEC）
+    end: float       # 区間の終わり（最後の出来事 + 余韻）
+    first: float     # 最初の出来事の時刻
+    last: float      # 最後の出来事の時刻
+    score: float     # 経験値の合計 ÷ 基準
+    events: list = field(default_factory=list, repr=False, compare=False)  # 含まれる出来事（HeatInput）
+
+    @property
+    def duration(self) -> float:
+        return self.end - self.start
+
+
+def estimate_reload(curve: HeatCurve) -> float:
     """
-    見どころの区間（2つのしきい値 = ヒステリシス）。熱が「出るしきい値」
-    （threshold × exit_ratio）以上の連続区間のうち、「入るしきい値」threshold に
-    届いた山を含むものだけを採る。どの山を選ぶかは入るしきい値、区間の長さは
-    出るしきい値で決まるので、入るぎりぎりの山でも細切れにならない。
-    頭に lead、終わりに tail を足し、間が gap 未満の区間はつなぐ。
-    post_seed があれば、終わりを「区間の最後の出来事 + post_sec(post_seed, その時刻)」までに
-    切り詰める（熱が冷めるまで待たない）。
+    その試合の装填時間の推定（秒）: 射撃間隔の下位10%。照準の時間が足されるので最短付近が
+    装填時間に近い。自動装填砲は弾倉内の間隔になり、弾倉交換の待ちで撃ち合いが自然に分かれる。
     """
-    exit_th = threshold * exit_ratio
-    warm = curve.values >= exit_th
-    raw: list[tuple[float, float]] = []
-    i, n = 0, len(warm)
-    while i < n:
-        if warm[i]:
-            j = i
-            while j + 1 < n and warm[j + 1]:
-                j += 1
-            if curve.values[i:j + 1].max() >= threshold:
-                raw.append((i * curve.dt, (j + 1) * curve.dt))
-            i = j + 1
+    shots = sorted(h.timestamp for h in curve.inputs if h.kind == "shot")
+    gaps = [b - a for a, b in zip(shots, shots[1:]) if b - a >= 1.0]
+    if len(gaps) < 2:
+        return FALLBACK_RELOAD_SEC
+    return float(min(30.0, max(2.0, np.percentile(gaps, 10))))
+
+
+def engagements(curve: HeatCurve, seed: str = "", reload: float | None = None,
+                lead: float = LEAD_SEC, margin: float = GROUP_MARGIN_SEC) -> list[Engagement]:
+    """自分の出来事を、間隔が reload + margin 以内ならまとめて撃ち合いにする（時系列順）。"""
+    reload = estimate_reload(curve) if reload is None else reload
+    events = sorted((h for h in curve.inputs if h.kind in OWN_KINDS), key=lambda h: h.timestamp)
+    end_limit = len(curve.values) * curve.dt
+    groups: list[list[HeatInput]] = []
+    for h in events:
+        if groups and h.timestamp - groups[-1][-1].timestamp <= reload + margin:
+            groups[-1].append(h)
         else:
-            i += 1
-    end_limit = n * curve.dt
-    segs: list[tuple[float, float]] = []
-    times = [h.timestamp for h in curve.inputs]
-    for a, b in raw:
-        if post_seed is not None:
-            # 曲線は dt 刻みなので、区間の頭はその出来事の時刻より最大 dt 遅れる（1刻みぶん広げて探す）
-            last = max((ts for ts in times if a - curve.dt <= ts <= b), default=None)
-            if last is not None:
-                b = min(b, last + post_sec(post_seed, last))
-        a, b = max(0.0, a - lead), min(end_limit, b + tail)
-        if segs and a < segs[-1][1] + gap:
-            segs[-1] = (segs[-1][0], max(segs[-1][1], b))
-        else:
-            segs.append((a, b))
-    return [(round(a, 2), round(b, 2)) for a, b in segs]
+            groups.append([h])
+    return [_engagement(g, curve, seed, lead, end_limit) for g in groups]
+
+
+def _engagement(g: list, curve: HeatCurve, seed: str, lead: float = LEAD_SEC,
+                end_limit: float | None = None) -> Engagement:
+    end_limit = len(curve.values) * curve.dt if end_limit is None else end_limit
+    first, last = g[0].timestamp, g[-1].timestamp
+    return Engagement(start=round(max(0.0, first - lead), 2),
+                      end=round(min(end_limit, last + post_sec(seed, last)), 2),
+                      first=first, last=last,
+                      score=round(sum(h.xp for h in g) / curve.xp_ref, 4), events=list(g))
+
+
+def split_engagement(e: Engagement, curve: HeatCurve, seed: str) -> list[Engagement]:
+    """出来事の間隔が一番大きいところで2つに分ける（装填待ち・様子見の間を切る）。分けられなければ []。"""
+    ev = e.events
+    if len(ev) < 2:
+        return []
+    gaps = [b.timestamp - a.timestamp for a, b in zip(ev, ev[1:])]
+    i = max(range(len(gaps)), key=lambda k: gaps[k])
+    if gaps[i] <= 0:
+        return []
+    return [_engagement(ev[:i + 1], curve, seed), _engagement(ev[i + 1:], curve, seed)]
+
+
+def select_engagements(curve: HeatCurve, max_total: float, seed: str = "",
+                       min_score: float = MIN_SCORE, min_total: float = MIN_TOTAL_SEC,
+                       reserve_first_hit: bool = True) -> tuple[list[tuple[float, float]], float]:
+    """
+    撃ち合いを選ぶ。試合で最初の有効打の撃ち合いを先に確保し（reserve_first_hit）、残りを
+    点数の高い順に max_total まで。残りの尺に入らない長い撃ち合いは、出来事の間隔が一番大きい
+    ところで分けて（split_engagement）候補に戻す。尺に余裕のある版では撃ち合いはそのまま、
+    きつい版（40秒）では装填待ちや様子見の間が切られて一番良い部分が残る。
+    点数が min_score 未満は選ばない。総尺が min_total に届かなければ MIN_SCORE_FLOOR 以上から足す。
+    Returns: (区間（時系列順・近いものはつなぐ）, 点数の下限)
+    """
+    engs = engagements(curve, seed)
+    chosen: list[Engagement] = []
+    total = 0.0
+    max_seg = max_total * MAX_SEGMENT_RATIO
+
+    def fit(e: Engagement, floor: float) -> None:
+        """e が入ればとる。入らなければ分けて、点数の高い方から再帰的に試す。"""
+        nonlocal total
+        if e.score < floor or total >= max_total:
+            return
+        if any(e.first <= c.last and c.first <= e.last for c in chosen):   # 選んだ部分と重なる
+            rest = [h for h in e.events if not any(c.first <= h.timestamp <= c.last for c in chosen)]
+            if rest and len(rest) < len(e.events):
+                fit(_engagement(rest, curve, seed), floor)
+            return
+        if total + e.duration <= max_total and e.duration <= max_seg:
+            chosen.append(e)
+            total += e.duration
+            return
+        for part in sorted(split_engagement(e, curve, seed), key=lambda x: -x.score):
+            fit(part, floor)
+
+    good = shot_outcomes(curve)[0]
+    first = None
+    if reserve_first_hit and good:
+        first = next((e for e in engs if e.first <= good[0] <= e.last), None)
+        if first is not None:
+            # 最初の有効打を含む部分を確保する（分けたときは有効打を含む側を優先）
+            part = first
+            while part.duration > max_total * FIRST_HIT_RATIO:
+                parts = split_engagement(part, curve, seed)
+                if not parts:
+                    break
+                part = next((x for x in parts if x.first <= good[0] <= x.last), parts[0])
+            fit(part, 0.0)
+    for e in sorted(engs, key=lambda e: -e.score):   # 確保した撃ち合いの残りも重なりの処理で候補になる
+        fit(e, min_score)
+    if total < min_total:
+        for e in sorted(engs, key=lambda e: -e.score):
+            if total < min_total:
+                fit(e, MIN_SCORE_FLOOR)
+    return _merge([(e.start, e.end) for e in chosen]), min_score
 
 
 def _total(segs: list[tuple[float, float]]) -> float:
     return sum(b - a for a, b in segs)
 
 
-def select_segments(curve: HeatCurve, max_total: float, min_total: float = MIN_TOTAL_SEC,
-                    threshold: float = THRESHOLD,
-                    min_threshold: float = MIN_THRESHOLD,
-                    post_seed: str | None = None) -> tuple[list[tuple[float, float]], float]:
-    """
-    しきい値を基準に区間を選ぶ。総尺が max_total を超えるならしきい値を上げて絞り
-    （アツい部分ほど残る）、min_total に届かないなら min_threshold まで下げて広げる。
-    Returns: (区間, 使ったしきい値)
-    """
-    def hs(th):
-        return hot_segments(curve, th, post_seed=post_seed)
-
-    segs = hs(threshold)
-    if _total(segs) > max_total:
-        lo, hi = threshold, float(curve.values.max())
-        for _ in range(40):
-            mid = (lo + hi) / 2
-            if _total(hs(mid)) > max_total:
-                lo = mid
-            else:
-                hi = mid
-        threshold = hi
-        segs = hs(threshold)
-    elif _total(segs) < min_total and threshold > min_threshold:
-        lo, hi = min_threshold, threshold
-        if _total(hs(lo)) <= min_total:
-            threshold = lo
-        else:
-            for _ in range(40):
-                mid = (lo + hi) / 2
-                if _total(hs(mid)) < min_total:
-                    hi = mid
-                else:
-                    lo = mid
-            threshold = lo
-        segs = hs(threshold)
-    return segs, round(threshold, 4)
+def score_of(curve: HeatCurve, start: float, end: float) -> float:
+    """区間に入っている出来事の点数の合計（ログ表示用）。"""
+    return round(sum(h.xp for h in curve.inputs if start <= h.timestamp <= end) / curve.xp_ref, 3)
 
 
 def _merge(segs: list[tuple[float, float]], gap: float = MERGE_GAP_SEC) -> list[tuple[float, float]]:
@@ -355,17 +406,17 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
                             ratio: float = EXPLORE_RATIO, **kwargs
                             ) -> tuple[list[tuple[float, float]], float, list[tuple[float, float]]]:
     """
-    上位の区間（select_segments）＋ランダム枠。上位は総尺の (1 - ratio) までで選び、
-    残りを外れた射撃の場面からランダムに埋める。上位がしきい値だけで尺に届かない
+    上位の撃ち合い（select_engagements）＋ランダム枠。上位は総尺の (1 - ratio) までで選び、
+    残りを外れた射撃の場面からランダムに埋める。上位が点数の下限だけで尺に届かない
     （上限なし版）ときは、上位の長さに対して同じ割合ぶんを足す。
     候補が無い・どれも入らないなら上位だけで尺いっぱいまで選ぶ（今までと同じ）。
     最後に重なる・近い区間を1つにまとめ、初弾が有効打になるように頭を整える
     （open_with_damaging_shot。ランダム枠の候補も最初の有効打より後だけ）。
-    Returns: (区間, しきい値, ランダム枠で選んだ区間)
+    Returns: (区間, 点数の下限, ランダム枠で選んだ区間)
     """
     import random
     if ratio > 0:
-        top, th = select_segments(curve, max_total * (1 - ratio), post_seed=seed, **kwargs)
+        top, th = select_engagements(curve, max_total * (1 - ratio), seed, **kwargs)
         # 最初の有効打より後の外れだけを候補にする（初弾は有効打）
         cands = miss_candidates(curve, top, after=_first_damaging_shot(curve, top) or 0.0, post_seed=seed)
         room = min(max_total - _total(top), _total(top) * ratio / (1 - ratio))
@@ -378,12 +429,12 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
                 room -= b - a
         if picked:
             # 上位を、ランダム枠を除いた残りの尺いっぱいまで選び直す（上限ありの版で尺が余らないように）
-            top, th = select_segments(curve, max_total - _total(picked), post_seed=seed, **kwargs)
+            top, th = select_engagements(curve, max_total - _total(picked), seed, **kwargs)
             picked = [p for p in picked if not any(a <= p[0] and p[1] <= b for a, b in top)]
             segs = _hold_first_shot(curve, open_with_damaging_shot(curve, _merge(top + picked)))
             picked = [p for p in picked if any(a <= p[0] and p[1] <= b for a, b in segs)]
             return segs, th, sorted(picked)
-    top, th = select_segments(curve, max_total, post_seed=seed, **kwargs)
+    top, th = select_engagements(curve, max_total, seed, **kwargs)
     return _hold_first_shot(curve, open_with_damaging_shot(curve, top)), th, []
 
 
@@ -411,15 +462,17 @@ _KIND_COLORS = {  # BGR
 }
 
 
-def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold: float,
+def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], min_score: float,
                out_path: Path, width: int = 1600, height: int = 500,
-               explored: list[tuple[float, float]] | None = None) -> Path:
+               explored: list[tuple[float, float]] | None = None, seed: str = "") -> Path:
+    """確認用のグラフ: 撃ち合いごとの点数（棒）、選んだ区間（緑）、ランダム枠（水色）、出来事（点）。"""
     import cv2
     pad_l, pad_r, pad_t, pad_b = 60, 20, 30, 50
     img = np.full((height, width, 3), 255, np.uint8)
     w, h = width - pad_l - pad_r, height - pad_t - pad_b
     duration = len(curve.values) * curve.dt
-    vmax = max(float(curve.values.max()), threshold) * 1.1 or 1.0
+    engs = engagements(curve, seed)
+    vmax = max([e.score for e in engs] + [min_score]) * 1.1 or 1.0
 
     def x(t):
         return int(pad_l + t / duration * w)
@@ -435,14 +488,12 @@ def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold:
         cv2.line(img, (x(t), pad_t + h), (x(t), pad_t + h + 5), (0, 0, 0), 1)
         cv2.putText(img, f"{t // 60}:{t % 60:02d}", (x(t) - 18, pad_t + h + 22),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
-    pts = np.array([[x(i * curve.dt), y(v)] for i, v in enumerate(curve.values)], np.int32)
-    cv2.polylines(img, [pts], False, (30, 30, 30), 2, cv2.LINE_AA)
-    cv2.line(img, (pad_l, y(threshold)), (pad_l + w, y(threshold)), (0, 0, 200), 1, cv2.LINE_AA)
-    exit_th = threshold * EXIT_RATIO
-    cv2.line(img, (pad_l, y(exit_th)), (pad_l + w, y(exit_th)), (0, 140, 255), 1, cv2.LINE_AA)
-    cv2.putText(img, f"exit {exit_th:.3f}", (pad_l + 5, y(exit_th) - 6),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 140, 255), 1, cv2.LINE_AA)
-    cv2.putText(img, f"enter {threshold:.3f}", (pad_l + 5, y(threshold) - 6),
+    for e in engs:
+        cv2.rectangle(img, (x(e.start), y(e.score)), (max(x(e.end), x(e.start) + 2), pad_t + h), (60, 60, 60), 1)
+        cv2.putText(img, f"{e.score:.2f}", (x(e.start), y(e.score) - 4),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (60, 60, 60), 1, cv2.LINE_AA)
+    cv2.line(img, (pad_l, y(min_score)), (pad_l + w, y(min_score)), (0, 0, 200), 1, cv2.LINE_AA)
+    cv2.putText(img, f"min score {min_score:.2f}", (pad_l + 5, y(min_score) - 6),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 200), 1, cv2.LINE_AA)
     for hi in curve.inputs:
         if hi.kind == "shot":   # 射撃は短い縦線
@@ -453,10 +504,11 @@ def plot_curve(curve: HeatCurve, segments: list[tuple[float, float]], threshold:
         cv2.circle(img, (x(hi.timestamp), pad_t + h - 6), 5 if hi.kind in ("kill", "blind_kill") else 3, color, -1)
     cv2.rectangle(img, (pad_l, pad_t), (pad_l + w, pad_t + h), (0, 0, 0), 1)
     total = _total(segments)
-    cv2.putText(img, f"heat (1.0 = avg battle combat XP {curve.xp_ref:.0f})   "
+    cv2.putText(img, f"engagement score (1.0 = avg battle combat XP {curve.xp_ref:.0f}, "
+                     f"reload ~{estimate_reload(curve):.1f}s)   "
                      f"selected {len(segments)} segments / {total:.1f}s (light blue = random)   "
                      f"dots: red=kill purple=blind kill orange=damage gray=no-pen blue=taken",
-                (pad_l, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 1, cv2.LINE_AA)
+                (pad_l, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
     out_path = Path(out_path)
     cv2.imwrite(str(out_path), img)
     return out_path

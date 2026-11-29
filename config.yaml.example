@@ -50,9 +50,10 @@ recording:
 
 shorts:
   max_total_sec: 150         # 1本の合計尺の上限（秒）。length_test が有効ならそちらが優先
-  heat:                      # 見どころ曲線（src/heat.py）: mod v7 の記録がある録画はしきい値超えの区間を切り出す
-    enabled: true            # false で従来の場面単位の選択に戻す。尺の上限（max_total_sec / length_test）は
-                             # 上限として効く（超えるならしきい値を上げて絞る）
+  heat:                      # 撃ち合い単位の選択（src/heat.py、2026-11-30〜）: mod v7 の記録がある録画は、装填時間で
+                             # まとめた撃ち合いを経験値の点数順に選ぶ（最初の有効打は先に確保）
+    enabled: true            # false で従来の場面単位の選択に戻す。尺の上限（max_total_sec / length_test）まで
+                             # 点数の高い順に入れ、入らない長い撃ち合いは間隔の大きいところで分ける
     explore_ratio: 0.22      # 総尺のうち、外れた射撃（外れ・非貫通）の場面からランダムに選ぶ割合（0 で無効）
   length_test:               # 尺の A/B テスト（2026-11-27〜）: 録画ファイル名のハッシュで variants から1つ選ぶ
     enabled: true            # 視聴は尺に関係なく16〜26秒で離脱していたため、短尺と従来尺を同時期に混ぜて比べる

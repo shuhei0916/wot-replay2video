@@ -542,15 +542,18 @@ def make_shorts(
     if heat is not None:
         from src.heat import plot_curve
         segs = [(sc.start, sc.end) for sc in selected]
-        print(f"  見どころ曲線: しきい値 {threshold:.3f} で {len(segs)} 区間 / "
-              f"{sum(b - a for a, b in segs):.1f} 秒（熱の基準 {heat.xp_ref:.0f} XP）")
+        from src.heat import estimate_reload
+        print(f"  撃ち合い: 点数 {threshold:.2f} 以上から {len(segs)} 区間 / "
+              f"{sum(b - a for a, b in segs):.1f} 秒（点数の基準 {heat.xp_ref:.0f} XP、"
+              f"装填の推定 {estimate_reload(heat):.1f} 秒）")
         if explored:
             print(f"  ランダム枠（外れた射撃）: {len(explored)} 区間 / "
                   f"{sum(b - a for a, b in explored):.1f} 秒 "
                   + ", ".join(f"{a:.0f}〜{b:.0f}s" for a, b in explored))
         _write_selection(output_path, segs, explored, threshold, budget)
         try:
-            plot_curve(heat, segs, threshold, output_path.with_suffix(".heat.png"), explored=explored)
+            plot_curve(heat, segs, threshold, output_path.with_suffix(".heat.png"), explored=explored,
+                       seed=video_path.stem)
         except Exception as e:  # 確認用の画像なので失敗しても続行
             print(f"  見どころ曲線の画像を保存できませんでした: {e}")
 
@@ -604,8 +607,11 @@ def make_shorts(
         clip_paths.append(clip_out)
         note = "（初弾マップ）" if minimap else ""
         kinds = ", ".join(e.event_type for e in scene.events) or "-"
-        label = (f"heat_max={max(heat.at(scene.start + k * heat.dt) for k in range(int(duration / heat.dt) + 1)):.2f}"
-                 if heat is not None else f"score={scene.score:.3f}")
+        if heat is not None:
+            from src.heat import score_of
+            label = f"score={score_of(heat, scene.start, scene.end):.2f}"
+        else:
+            label = f"score={scene.score:.3f}"
         print(f"  clip {i+1}/{len(selected)}: {scene.start:.1f}-{scene.end:.1f}s "
               f"({duration:.1f}s, {label}, {kinds}) → {clip_out.name}{note}")
 

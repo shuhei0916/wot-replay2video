@@ -14,9 +14,10 @@ from src.heat import (
     XP_PER_KILL,
     build_curve,
     heat_inputs,
-    hot_segments,
+    engagements,
+    estimate_reload,
     plot_curve,
-    select_segments,
+    select_engagements,
     xp_reference,
 )
 
@@ -76,59 +77,49 @@ class TestCurve:
         assert xp_reference(1) > 0                  # 期待値表にある車両
 
 
-class TestSegments:
-    def _curve(self, times, xp=100.0, dur=120.0):
-        return build_curve([HeatInput(t, xp, "damage") for t in times], dur, xp_ref=100.0)
+def _shots(times_hits, dur=300.0, ref=100.0):
+    """[(射撃の秒, 与ダメ or None)] から曲線を作る（与ダメがあれば命中・ダメージも足す）。"""
+    ev = []
+    for ts, dmg in times_hits:
+        ev.append(HeatInput(ts, 0.0, "shot"))
+        if dmg:
+            ev += [HeatInput(ts + 0.3, XP_PER_DAMAGING_HIT, "hit"), HeatInput(ts + 0.3, XP_PER_DAMAGE * dmg, "damage")]
+    return build_curve(sorted(ev, key=lambda h: h.timestamp), dur, xp_ref=ref)
 
-    def test_single_event_segment_has_lead_and_tail(self):
-        # 入る 0.1 / 出る 0.05。熱1.0 → 0.05 に冷めるのは半減期5秒で約21.6秒後
-        segs = hot_segments(self._curve([30.0]), threshold=0.1, lead=2.5, tail=0.5, gap=1.0,
-                            exit_ratio=0.5)
-        assert len(segs) == 1
-        a, b = segs[0]
-        assert a == 27.5
-        assert 51.5 <= b <= 52.5
 
-    def test_peak_barely_over_enter_still_lasts_half_life(self):
-        # ヒステリシス: 入るしきい値をぎりぎり超えた山でも、出るしきい値（0.6倍）まで
-        # 冷めるのに 半減期×log2(1/0.6) ≒ 3.7秒かかるので細切れにならない
-        import math
-        c = build_curve([HeatInput(30.0, 10.5, "damage")], 60.0, xp_ref=100.0)  # 山 0.105
-        (a, b), = hot_segments(c, threshold=0.1, lead=2.5, tail=0.5, exit_ratio=0.6)
-        assert b - a >= 2.5 + 5.0 * math.log2(1 / 0.6) + 0.5 - 0.2
+class TestEngagements:
+    """撃ち合い単位の選び方（2026-11-30）。"""
 
-    def test_warm_but_never_enters_is_skipped(self):
-        c = build_curve([HeatInput(30.0, 8.0, "damage")], 60.0, xp_ref=100.0)  # 山 0.08 < 0.1
-        assert hot_segments(c, threshold=0.1) == []
+    def test_reload_estimate(self):
+        c = _shots([(10, 300), (22, 300), (34.5, None), (47, 300), (100, 300)])
+        assert 12.0 <= estimate_reload(c) <= 12.6
+        assert estimate_reload(_shots([(10, 300)])) == 10.0      # 射撃が少ないときの既定値
 
-    def test_exit_ratio_one_matches_single_threshold(self):
-        c = self._curve([30.0])
-        (a, b), = hot_segments(c, threshold=0.1, lead=2.5, tail=0.5, exit_ratio=1.0)
-        assert 46.5 <= b <= 47.5
+    def test_long_reload_shots_stay_in_one_engagement(self):
+        # 装填14秒の重戦車: 14秒おきの3発は1つの撃ち合い（以前は熱が冷めて分かれていた）
+        c = _shots([(50, 400), (64, 400), (78, 400), (200, 400), (214, 400)])
+        engs = engagements(c, seed="rec")
+        assert len(engs) == 2
+        a = engs[0]
+        assert a.start == 47.5 and 78.3 + 1.5 <= a.end <= 78.3 + 3.5
+        assert a.score > engs[1].score
 
-    def test_close_events_merge_far_split(self):
-        assert len(hot_segments(self._curve([30.0, 40.0]), threshold=0.1)) == 1
-        assert len(hot_segments(self._curve([10.0, 90.0]), threshold=0.1)) == 2
+    def test_select_reserves_first_hit_then_by_score(self):
+        # 最初の有効打（20秒、点数低め）は尺が厳しくても入る。残りは点数の高い順
+        c = _shots([(20, 100), (100, 800), (101.5, None), (180, 500), (260, 300)])
+        segs, _ = select_engagements(c, max_total=16.0, seed="rec", min_total=0.0)
+        assert any(a <= 20 <= b for a, b in segs)
+        assert any(a <= 100 <= b for a, b in segs)
+        assert not any(a <= 260 <= b for a, b in segs)
+        assert sum(b - a for a, b in segs) <= 16.0
 
-    def test_nothing_hot(self):
-        assert hot_segments(self._curve([]), threshold=0.1) == []
-
-    def test_select_raises_threshold_to_fit_cap(self):
-        c = self._curve([10.0, 40.0, 70.0, 100.0])
-        segs, th = select_segments(c, max_total=20.0, min_total=0.0, threshold=0.1)
-        assert sum(b - a for a, b in segs) <= 20.0
-        assert th > 0.1
-
-    def test_select_keeps_hottest(self):
-        c = build_curve([HeatInput(10.0, 30.0, "damage"), HeatInput(60.0, 200.0, "kill")], 100.0, 100.0)
-        segs, _ = select_segments(c, max_total=10.0, min_total=0.0, threshold=0.1)
-        assert len(segs) == 1 and segs[0][0] <= 60.0 <= segs[0][1]
-
-    def test_select_lowers_threshold_for_min_total(self):
-        c = build_curve([HeatInput(10.0, 12.0, "damage")], 60.0, xp_ref=100.0)  # 0.12 の小さな山
-        base = sum(b - a for a, b in hot_segments(c, 0.1))
-        segs, th = select_segments(c, max_total=150.0, min_total=15.0, threshold=0.1, min_threshold=0.03)
-        assert th < 0.1 and sum(b - a for a, b in segs) > base
+    def test_min_score_and_floor(self):
+        c = _shots([(20, 300), (120, None)])
+        c.inputs.append(HeatInput(150.0, 4.0, "taken"))         # 点数 0.04 の小さな撃ち合い
+        segs, _ = select_engagements(c, max_total=180.0, seed="rec", min_total=0.0)
+        assert not any(a <= 150 <= b for a, b in segs)          # 下限 0.1 未満は選ばない
+        segs, _ = select_engagements(c, max_total=180.0, seed="rec", min_total=15.0)
+        assert any(a <= 150 <= b for a, b in segs)              # 総尺が短いときは 0.03 まで下げる
 
 
 class TestRealBattle:
@@ -136,11 +127,11 @@ class TestRealBattle:
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         start = data["events"][0]["epoch"]
         c = build_curve(heat_inputs(data, start), 340.0, xp_ref=150.0)
-        segs, th = select_segments(c, max_total=40.0)
+        segs, th = select_engagements(c, max_total=40.0, seed="rec")
         assert 0 < sum(b - a for a, b in segs) <= 40.0
-        # 一番アツい瞬間（撃破付近）は必ず残る
-        peak_t = float(np.argmax(c.values)) * c.dt
-        assert any(a <= peak_t <= b for a, b in segs)
+        # 点数が一番高い撃ち合いは必ず残る
+        best = max(engagements(c, seed="rec"), key=lambda e: e.score)
+        assert any(a <= best.first <= b for a, b in segs)
         out = plot_curve(c, segs, th, tmp_path / "heat.png")
         assert out.exists() and out.stat().st_size > 1000
 
@@ -194,10 +185,10 @@ class TestExploration:
         from src.heat import _hold_first_shot, select_with_exploration
         c = self._curve()
         assert select_with_exploration(c, 40.0, "x", ratio=0.0, min_total=0.0)[0] == \
-            _hold_first_shot(c, select_segments(c, 40.0, min_total=0.0, post_seed="x")[0])
+            _hold_first_shot(c, select_engagements(c, 40.0, "x", min_total=0.0)[0])
         hot = build_curve([HeatInput(30.0, 100.0, "damage")], 120.0, 100.0)   # 射撃の記録なし
         segs, _, picked = select_with_exploration(hot, 40.0, "x", min_total=0.0)
-        assert picked == [] and segs == select_segments(hot, 40.0, min_total=0.0, post_seed="x")[0]
+        assert picked == [] and segs == select_engagements(hot, 40.0, "x", min_total=0.0)[0]
 
     def test_overlapping_pick_merges_into_one_segment(self):
         from src.heat import _merge
@@ -259,7 +250,8 @@ class TestPost:
     def test_segment_ends_shortly_after_last_event(self):
         from src.heat import post_sec
         c = build_curve([HeatInput(30.0, 100.0, "kill")], 120.0, xp_ref=100.0)
-        (a, b), = hot_segments(c, threshold=0.1, post_seed="rec")
+        (e,) = engagements(c, seed="rec")
+        a, b = e.start, e.end
         assert a == 27.5 and abs(b - (30.0 + post_sec("rec", 30.0))) < 0.01
 
     def test_first_shot_held_for_map(self):
@@ -269,9 +261,15 @@ class TestPost:
         assert _hold_first_shot(c, [(7.5, 15.0)]) == [(7.5, 15.0)]
 
 
-def test_post_trims_even_when_event_is_just_before_grid_start():
-    # 撃破 276.26 秒: 曲線の区間は 276.3 秒から始まる（0.1秒刻み）。それでも余韻で切り詰める
-    from src.heat import post_sec
-    c = build_curve([HeatInput(276.26, 85.0, "kill")], 400.0, xp_ref=200.0)
-    (a, b), = hot_segments(c, threshold=0.2, post_seed="rec")
-    assert b <= 276.26 + post_sec("rec", 276.26) + 0.01
+def test_long_engagement_is_split_to_fit_budget():
+    # 1つの長い撃ち合い（装填12秒で8発 ≒ 90秒）: 40秒には丸ごと入らないので、間隔の大きいところで
+    # 分けて点数の高い部分を残す。1区間の上限（総尺の35%）を超えなければ（総尺300秒）そのまま1区間
+    hits = [(50 + 12 * k, 300 if k != 5 else 1500) for k in range(8)]
+    c = _shots(hits)
+    segs, _ = select_engagements(c, max_total=40.0, seed="rec", min_total=0.0)
+    assert 0 < sum(b - a for a, b in segs) <= 40.0
+    assert any(a <= 110 <= b for a, b in segs)          # 一番大きいダメージ（110秒）は残る
+    assert any(a <= 50 <= b for a, b in segs)           # 最初の有効打も残る
+    segs, _ = select_engagements(c, max_total=300.0, seed="rec", min_total=0.0)
+    # 最初の有効打の部分（総尺の25%まで）を先に確保し、残りは重なりの処理で続けて入る
+    assert len(segs) <= 2 and sum(b - a for a, b in segs) > 80.0
