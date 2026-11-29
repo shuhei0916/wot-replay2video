@@ -47,6 +47,12 @@ LEAD_SEC = 2.5           # 区間の頭に足す照準の溜め（熱は出来�
 TAIL_SEC = 0.0           # 区間の終わりに足す余韻。射撃後の長さは熱の冷め方と出るしきい値で決まるので
                          # 足さない（2026-11-28。役割が重なっていた）
 MERGE_GAP_SEC = 1.0      # 区間の間がこれ未満ならつなぐ
+# 余韻（2026-11-29 改）: 区間の終わりは「熱が冷めるまで」ではなく、区間の最後の出来事から
+# POST_BASE_SEC ± POST_JITTER_SEC 秒（撃破かどうかにかかわらず。毎回同じ長さだと単調なのでランダム）。
+# 以前は熱が冷めて出るしきい値を下回るまでで、良い場面ほど余韻が長く（8〜15秒）なっていた
+POST_BASE_SEC = 2.5
+POST_JITTER_SEC = 1.0
+FIRST_SHOT_HOLD_SEC = 3.3  # 動画で最初に見せる射撃の後は、初弾マップ（約3秒）を見せ終わるまで残す
 MIN_TOTAL_SEC = 15.0     # 総尺の下限（これ未満ならしきい値を下げて広げる）
 FALLBACK_XP_REF = 200.0  # 期待値表に無い車両の基準
 
@@ -180,15 +186,24 @@ def build_curve(inputs: list[HeatInput], duration: float, xp_ref: float,
     return HeatCurve(values, dt, xp_ref, inputs)
 
 
+def post_sec(seed: str, t: float) -> float:
+    """出来事 t の後の余韻（POST_BASE_SEC ± POST_JITTER_SEC）。録画ファイル名と時刻で決まる（作り直しても同じ）。"""
+    import zlib
+    u = zlib.crc32(f"{seed}:{t:.1f}".encode("utf-8")) / 0xFFFFFFFF
+    return round(POST_BASE_SEC + POST_JITTER_SEC * (2 * u - 1), 2)
+
+
 def hot_segments(curve: HeatCurve, threshold: float, lead: float = LEAD_SEC,
                  tail: float = TAIL_SEC, gap: float = MERGE_GAP_SEC,
-                 exit_ratio: float = EXIT_RATIO) -> list[tuple[float, float]]:
+                 exit_ratio: float = EXIT_RATIO, post_seed: str | None = None) -> list[tuple[float, float]]:
     """
     見どころの区間（2つのしきい値 = ヒステリシス）。熱が「出るしきい値」
     （threshold × exit_ratio）以上の連続区間のうち、「入るしきい値」threshold に
     届いた山を含むものだけを採る。どの山を選ぶかは入るしきい値、区間の長さは
     出るしきい値で決まるので、入るぎりぎりの山でも細切れにならない。
     頭に lead、終わりに tail を足し、間が gap 未満の区間はつなぐ。
+    post_seed があれば、終わりを「区間の最後の出来事 + post_sec(post_seed, その時刻)」までに
+    切り詰める（熱が冷めるまで待たない）。
     """
     exit_th = threshold * exit_ratio
     warm = curve.values >= exit_th
@@ -206,7 +221,12 @@ def hot_segments(curve: HeatCurve, threshold: float, lead: float = LEAD_SEC,
             i += 1
     end_limit = n * curve.dt
     segs: list[tuple[float, float]] = []
+    times = [h.timestamp for h in curve.inputs]
     for a, b in raw:
+        if post_seed is not None:
+            last = max((ts for ts in times if a <= ts <= b), default=None)
+            if last is not None:
+                b = min(b, last + post_sec(post_seed, last))
         a, b = max(0.0, a - lead), min(end_limit, b + tail)
         if segs and a < segs[-1][1] + gap:
             segs[-1] = (segs[-1][0], max(segs[-1][1], b))
@@ -221,36 +241,40 @@ def _total(segs: list[tuple[float, float]]) -> float:
 
 def select_segments(curve: HeatCurve, max_total: float, min_total: float = MIN_TOTAL_SEC,
                     threshold: float = THRESHOLD,
-                    min_threshold: float = MIN_THRESHOLD) -> tuple[list[tuple[float, float]], float]:
+                    min_threshold: float = MIN_THRESHOLD,
+                    post_seed: str | None = None) -> tuple[list[tuple[float, float]], float]:
     """
     しきい値を基準に区間を選ぶ。総尺が max_total を超えるならしきい値を上げて絞り
     （アツい部分ほど残る）、min_total に届かないなら min_threshold まで下げて広げる。
     Returns: (区間, 使ったしきい値)
     """
-    segs = hot_segments(curve, threshold)
+    def hs(th):
+        return hot_segments(curve, th, post_seed=post_seed)
+
+    segs = hs(threshold)
     if _total(segs) > max_total:
         lo, hi = threshold, float(curve.values.max())
         for _ in range(40):
             mid = (lo + hi) / 2
-            if _total(hot_segments(curve, mid)) > max_total:
+            if _total(hs(mid)) > max_total:
                 lo = mid
             else:
                 hi = mid
         threshold = hi
-        segs = hot_segments(curve, threshold)
+        segs = hs(threshold)
     elif _total(segs) < min_total and threshold > min_threshold:
         lo, hi = min_threshold, threshold
-        if _total(hot_segments(curve, lo)) <= min_total:
+        if _total(hs(lo)) <= min_total:
             threshold = lo
         else:
             for _ in range(40):
                 mid = (lo + hi) / 2
-                if _total(hot_segments(curve, mid)) < min_total:
+                if _total(hs(mid)) < min_total:
                     hi = mid
                 else:
                     lo = mid
             threshold = lo
-        segs = hot_segments(curve, threshold)
+        segs = hs(threshold)
     return segs, round(threshold, 4)
 
 
@@ -278,7 +302,8 @@ def shot_outcomes(curve: HeatCurve, window: float = MISS_WINDOW_SEC) -> tuple[li
 
 def miss_candidates(curve: HeatCurve, exclude: list[tuple[float, float]],
                     lead: float = LEAD_SEC, post: float = EXPLORE_POST_SEC,
-                    window: float = MISS_WINDOW_SEC, after: float = 0.0) -> list[tuple[float, float]]:
+                    window: float = MISS_WINDOW_SEC, after: float = 0.0,
+                    post_seed: str | None = None) -> list[tuple[float, float]]:
     """
     ランダム枠の候補: ダメージを与えられなかった射撃（射撃から window 秒以内に
     ダメージのある命中が無い = 外れ・非貫通）の場面 [射撃 - lead, 射撃 + post]。
@@ -289,7 +314,8 @@ def miss_candidates(curve: HeatCurve, exclude: list[tuple[float, float]],
     for s in shot_outcomes(curve, window)[1]:
         if s < after or any(a <= s <= b for a, b in exclude):
             continue
-        segs.append((max(0.0, s - lead), min(end_limit, s + post)))
+        p = post_sec(post_seed, s) if post_seed is not None else post
+        segs.append((max(0.0, s - lead), min(end_limit, s + p)))
     return _merge(segs)
 
 
@@ -338,9 +364,9 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
     """
     import random
     if ratio > 0:
-        top, th = select_segments(curve, max_total * (1 - ratio), **kwargs)
+        top, th = select_segments(curve, max_total * (1 - ratio), post_seed=seed, **kwargs)
         # 最初の有効打より後の外れだけを候補にする（初弾は有効打）
-        cands = miss_candidates(curve, top, after=_first_damaging_shot(curve, top) or 0.0)
+        cands = miss_candidates(curve, top, after=_first_damaging_shot(curve, top) or 0.0, post_seed=seed)
         room = min(max_total - _total(top), _total(top) * ratio / (1 - ratio))
         rng = random.Random(seed)
         rng.shuffle(cands)
@@ -351,13 +377,27 @@ def select_with_exploration(curve: HeatCurve, max_total: float, seed: str,
                 room -= b - a
         if picked:
             # 上位を、ランダム枠を除いた残りの尺いっぱいまで選び直す（上限ありの版で尺が余らないように）
-            top, th = select_segments(curve, max_total - _total(picked), **kwargs)
+            top, th = select_segments(curve, max_total - _total(picked), post_seed=seed, **kwargs)
             picked = [p for p in picked if not any(a <= p[0] and p[1] <= b for a, b in top)]
-            segs = open_with_damaging_shot(curve, _merge(top + picked))
+            segs = _hold_first_shot(curve, open_with_damaging_shot(curve, _merge(top + picked)))
             picked = [p for p in picked if any(a <= p[0] and p[1] <= b for a, b in segs)]
             return segs, th, sorted(picked)
-    top, th = select_segments(curve, max_total, **kwargs)
-    return open_with_damaging_shot(curve, top), th, []
+    top, th = select_segments(curve, max_total, post_seed=seed, **kwargs)
+    return _hold_first_shot(curve, open_with_damaging_shot(curve, top)), th, []
+
+
+def _hold_first_shot(curve: HeatCurve, segs: list[tuple[float, float]],
+                     hold: float = FIRST_SHOT_HOLD_SEC) -> list[tuple[float, float]]:
+    """動画で最初に見せる射撃の区間は、射撃の hold 秒後まで残す（初弾マップを見せ終わるまで）。"""
+    shots = sorted(h.timestamp for h in curve.inputs if h.kind == "shot")
+    end_limit = len(curve.values) * curve.dt
+    for i, (a, b) in enumerate(segs):
+        first = next((s for s in shots if a <= s <= b), None)
+        if first is not None:
+            segs = list(segs)
+            segs[i] = (a, round(min(end_limit, max(b, first + hold)), 2))
+            return _merge(segs)
+    return segs
 
 
 # ---------------------------------------------------------------------------

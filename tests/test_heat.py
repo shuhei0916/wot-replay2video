@@ -184,20 +184,20 @@ class TestExploration:
     def test_adds_random_slot_within_budget_and_is_deterministic(self):
         from src.heat import select_with_exploration
         c = self._curve()
-        segs, _, picked = select_with_exploration(c, max_total=40.0, seed="rec_a", min_total=0.0)
-        assert len(picked) == 1 and picked[0] in [(57.5, 63.0), (97.5, 103.0)]
+        segs, _, picked = select_with_exploration(c, max_total=40.0, seed="rec_a", ratio=0.5, min_total=0.0)
+        assert len(picked) >= 1 and all(p[0] in (57.5, 97.5) for p in picked)
         assert sum(b - a for a, b in segs) <= 40.0 + 1e-6
         assert any(a <= picked[0][0] and picked[0][1] <= b for a, b in segs)
-        assert select_with_exploration(c, max_total=40.0, seed="rec_a", min_total=0.0) == (segs, _, picked)
+        assert select_with_exploration(c, max_total=40.0, seed="rec_a", ratio=0.5, min_total=0.0) == (segs, _, picked)
 
     def test_ratio_zero_or_no_candidates_falls_back(self):
-        from src.heat import select_with_exploration
+        from src.heat import _hold_first_shot, select_with_exploration
         c = self._curve()
         assert select_with_exploration(c, 40.0, "x", ratio=0.0, min_total=0.0)[0] == \
-            select_segments(c, 40.0, min_total=0.0)[0]
+            _hold_first_shot(c, select_segments(c, 40.0, min_total=0.0, post_seed="x")[0])
         hot = build_curve([HeatInput(30.0, 100.0, "damage")], 120.0, 100.0)   # 射撃の記録なし
         segs, _, picked = select_with_exploration(hot, 40.0, "x", min_total=0.0)
-        assert picked == [] and segs == select_segments(hot, 40.0, min_total=0.0)[0]
+        assert picked == [] and segs == select_segments(hot, 40.0, min_total=0.0, post_seed="x")[0]
 
     def test_overlapping_pick_merges_into_one_segment(self):
         from src.heat import _merge
@@ -243,3 +243,27 @@ class TestOpenWithDamagingShot:
             shown = sorted(s for s in good + miss if any(a <= s <= b for a, b in segs))
             assert shown and shown[0] in good
             assert all(a > 40 for a, _ in picked)
+
+
+
+class TestPost:
+    """余韻は最後の出来事から 2.5±1 秒（2026-11-29）。"""
+
+    def test_post_range_and_deterministic(self):
+        from src.heat import post_sec
+        vals = [post_sec("rec", t) for t in range(200)]
+        assert all(1.5 <= v <= 3.5 for v in vals)
+        assert max(vals) - min(vals) > 1.0                 # ばらつく
+        assert vals == [post_sec("rec", t) for t in range(200)]
+
+    def test_segment_ends_shortly_after_last_event(self):
+        from src.heat import post_sec
+        c = build_curve([HeatInput(30.0, 100.0, "kill")], 120.0, xp_ref=100.0)
+        (a, b), = hot_segments(c, threshold=0.1, post_seed="rec")
+        assert a == 27.5 and abs(b - (30.0 + post_sec("rec", 30.0))) < 0.01
+
+    def test_first_shot_held_for_map(self):
+        from src.heat import _hold_first_shot
+        c = build_curve([HeatInput(10.0, 0.0, "shot"), HeatInput(10.4, 50.0, "hit")], 60.0, 100.0)
+        assert _hold_first_shot(c, [(7.5, 12.0)]) == [(7.5, 13.3)]
+        assert _hold_first_shot(c, [(7.5, 15.0)]) == [(7.5, 15.0)]
