@@ -123,3 +123,12 @@ def test_vec2_forms():
     assert _vec2([1.0, 2.0]) == (1.0, 2.0)
     assert _vec2("-500.0 300.5") == (-500.0, 300.5)
     assert _vec2({"": [3.0, 4.0]}) == (3.0, 4.0)
+
+
+def test_same_move_used_once_when_a_clip_sits_inside_it():
+    pos = TestMoves()._pos()
+    heat = _curve([(140.0, 40.0, "hit"), (140.0, 30.0, "damage")])
+    # 移動中（100〜125秒）の 110〜113 秒にクリップ（ランダム枠など）が挟まる
+    segs = plan_reposition_segments([(80.0, 95.0), (110.0, 113.0), (135.0, 150.0)], pos, heat)
+    assert [s.after_clip for s in segs] == [1]
+    assert segs[0].trail[0][0] < 110.0      # 軌跡は出発から

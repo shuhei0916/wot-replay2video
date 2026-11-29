@@ -201,11 +201,12 @@ def plan_reposition_segments(clip_windows: list[tuple[float, float]], positions,
     撃ち合い（after_peak_t）が動画に入っている（i+1 以降のクリップの中）ときだけ入れる。
     早送りにするのはクリップの間に収まる部分（[max(出発, i の終わり), min(到着, i+1 の始まり)]）。
     最高速でも max_out_sec に収まらない長い移動は、到着直前の部分だけ使う（軌跡は出発から描く）。
-    1つの間に複数あれば直線距離の長いもの。
+    1つの間に複数あれば直線距離の長いもの。途中にクリップが挟まって同じ移動が複数の間に
+    当たるときは、到着側の間だけに入れる（軌跡は出発から描くので、それまでの道のりも見える）。
     """
     from src.minimap import TravelSegment
     moves = [m for m in find_moves(positions, heat, **kwargs) if m.meaningful]
-    out = []
+    chosen: dict[int, tuple] = {}
     for i, ((_, end_a), (start_b, _)) in enumerate(zip(clip_windows, clip_windows[1:])):
         best = None
         for m in moves:
@@ -216,9 +217,14 @@ def plan_reposition_segments(clip_windows: list[tuple[float, float]], positions,
                 continue
             if best is None or m.net_m > best[0].net_m:
                 best = (m, s, e)
-        if best is None:
+        if best is not None:
+            chosen[i] = best
+    # 1つの移動は1回だけ（途中にクリップが挟まると複数の切れ目に当たる）。到着側（最後）の切れ目に入れる
+    last_gap = {id(m): i for i, (m, _, _) in sorted(chosen.items())}
+    out = []
+    for i, (m, s, e) in sorted(chosen.items()):
+        if last_gap[id(m)] != i:
             continue
-        m, s, e = best
         span = e - s
         speed = min(max(span / target_sec, min_speed), max_speed)
         if span / speed > max_out_sec:
