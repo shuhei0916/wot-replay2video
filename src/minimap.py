@@ -185,33 +185,95 @@ def map_area(minimap_src: dict) -> tuple[float, float]:
     return float(area.get("off", w * 15 / 507)), float(area.get("size", w * 490 / 507))
 
 
-def trail_points(trail: list[tuple[float, float, float]], bounds: tuple[float, float, float, float],
-                 minimap_src: dict, scale: float, origin: tuple[float, float],
-                 src_start: float, speed: float, step_px: float = 4.0) -> list[tuple[float, int, int]]:
+# 軌跡の見た目（2026-11-29 改: 白・太め・半透明、先端は矢印、線は滑らかに）
+TRAIL_ALPHA = 0.7         # 不透明度
+TRAIL_WIDTH = 10          # 線の太さ（ミニマップ大写し 1000px 上）
+TRAIL_HEAD_LEN = 38       # 矢印の頭の長さ
+TRAIL_HEAD_W = 36         # 矢印の頭の幅
+TRAIL_START_R = 13        # 出発地点の輪の半径
+TRAIL_FPS = 30
+
+
+def smooth_path(pts: list[tuple[float, float, float]], iterations: int = 3) -> list[tuple[float, float, float]]:
+    """(t, x, y) の折れ線を Chaikin 法でなめらかにする（両端は残す）。"""
+    for _ in range(iterations):
+        if len(pts) < 3:
+            return pts
+        out = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            out.append(tuple(0.75 * p + 0.25 * q for p, q in zip(a, b)))
+            out.append(tuple(0.25 * p + 0.75 * q for p, q in zip(a, b)))
+        out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def render_trail_frames(trail: list[tuple[float, float, float]], bounds: tuple[float, float, float, float],
+                        minimap_src: dict, map_width: int, src_start: float, speed: float,
+                        out_duration: float, out_dir: Path, fps: int = TRAIL_FPS) -> str | None:
     """
-    軌跡を出力画面上の点列 [(早送りクリップ内の秒, x, y)] にする。点は step_px ごとに補間する。
-    早送りより前（出発から src_start まで）の部分は 0 秒から見えている。
-    bounds = マップの境界 (x_min, z_min, x_max, z_max)、scale = 切り出し → 出力の拡大率、
-    origin = 出力画面での切り出しの左上。
+    陣地転換の軌跡を、ミニマップ大写し（map_width 幅）と同じ大きさの透過 PNG の連番に描く。
+    出発地点の輪 + 走った跡の線が伸びていき、先端は進む向きの矢印。白・半透明。
+    早送りより前（出発から src_start まで）の部分は最初から見えている。
+    Returns: ffmpeg の入力に使う連番のパターン（無ければ None）。
     """
+    import cv2
+    import numpy as np
+
+    if len(trail) < 2:
+        return None
     off, size = map_area(minimap_src)
     x0, z0, x1, z1 = bounds
+    k = map_width / float(minimap_src["w"])
+    map_h = round(minimap_src["h"] * k)
 
     def px(x, z):
-        u = off + (x - x0) / (x1 - x0) * size
-        v = off + (z1 - z) / (z1 - z0) * size
-        return origin[0] + u * scale, origin[1] + v * scale
+        return (off + (x - x0) / (x1 - x0) * size) * k, (off + (z1 - z) / (z1 - z0) * size) * k
 
-    out: list[tuple[float, int, int]] = []
-    for (ta, xa, za), (tb, xb, zb) in zip(trail, trail[1:]):
-        (ua, va), (ub, vb) = px(xa, za), px(xb, zb)
-        n = max(1, int(math.hypot(ub - ua, vb - va) / step_px))
-        for k in range(n):
-            f = k / n
-            t = ta + (tb - ta) * f
-            out.append((max(0.0, round((t - src_start) / speed, 3)),
-                        round(ua + (ub - ua) * f), round(va + (vb - va) * f)))
-    if trail:
-        u, v = px(trail[-1][1], trail[-1][2])
-        out.append((max(0.0, round((trail[-1][0] - src_start) / speed, 3)), round(u), round(v)))
-    return out
+    path = smooth_path([(t, *px(x, z)) for t, x, z in trail])
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    n = max(1, int(round(out_duration * fps)))
+    sh = 4   # サブピクセル精度（cv2 の shift）
+    for f in range(n):
+        now = src_start + f / fps * speed
+        shown = [p for p in path if p[0] <= now]
+        if len(shown) < len(path):   # 先端は次の点との間を補間
+            nxt = path[len(shown)]
+            prv = shown[-1] if shown else path[0]
+            r = (now - prv[0]) / (nxt[0] - prv[0]) if nxt[0] > prv[0] else 0.0
+            shown = shown + [(now, prv[1] + (nxt[1] - prv[1]) * r, prv[2] + (nxt[2] - prv[2]) * r)]
+        mask = np.zeros((map_h, map_width), np.uint8)
+        sx, sy = path[0][1], path[0][2]
+        cv2.circle(mask, (int(sx * 16), int(sy * 16)), TRAIL_START_R * 16, 255, 4, cv2.LINE_AA, sh)
+        pts = [(x, y) for _, x, y in shown]
+        tip = pts[-1]
+        # 向き: 先端から一定距離手前の点 → 先端
+        back, acc = pts[0], 0.0
+        for a, b in zip(reversed(pts[:-1]), reversed(pts[1:])):
+            acc += float(np.hypot(b[0] - a[0], b[1] - a[1]))
+            back = a
+            if acc >= TRAIL_HEAD_LEN:
+                break
+        dx, dy = tip[0] - back[0], tip[1] - back[1]
+        norm = float(np.hypot(dx, dy))
+        if norm > 1.0:
+            ux, uy = dx / norm, dy / norm
+            base = (tip[0] - ux * TRAIL_HEAD_LEN, tip[1] - uy * TRAIL_HEAD_LEN)
+            # 線は矢印の根元まで（頭の下に線が透けないように）
+            line = [p for p in pts if (p[0] - tip[0]) * ux + (p[1] - tip[1]) * uy < -TRAIL_HEAD_LEN] + [base]
+            if len(line) >= 2:
+                cv2.polylines(mask, [np.array([(int(x * 16), int(y * 16)) for x, y in line], np.int32)],
+                              False, 255, TRAIL_WIDTH, cv2.LINE_AA, sh)
+            head = np.array([(tip[0], tip[1]),
+                             (base[0] - uy * TRAIL_HEAD_W / 2, base[1] + ux * TRAIL_HEAD_W / 2),
+                             (base[0] + uy * TRAIL_HEAD_W / 2, base[1] - ux * TRAIL_HEAD_W / 2)])
+            cv2.fillPoly(mask, [np.round(head * 16).astype(np.int32)], 255, cv2.LINE_AA, sh)
+        elif len(pts) >= 2:
+            cv2.polylines(mask, [np.array([(int(x * 16), int(y * 16)) for x, y in pts], np.int32)],
+                          False, 255, TRAIL_WIDTH, cv2.LINE_AA, sh)
+        img = np.zeros((map_h, map_width, 4), np.uint8)
+        img[..., :3] = 255
+        img[..., 3] = (mask.astype(np.float32) * TRAIL_ALPHA).astype(np.uint8)
+        cv2.imwrite(str(out_dir / f"{f:04d}.png"), img)
+    return str(out_dir / "%04d.png")

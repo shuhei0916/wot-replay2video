@@ -107,15 +107,28 @@ def test_stop_dataclass():
     assert (s.start, s.end, s.x, s.z) == (1.0, 2.0, 3.0, 4.0)
 
 
-def test_trail_points_map_corners_and_timing():
-    from src.minimap import trail_points
+def test_render_trail_frames(tmp_path):
+    import cv2
+    from src.minimap import TRAIL_FPS, render_trail_frames
     src = {"x": 0, "y": 0, "w": 507, "h": 507}
-    # 左上の角 (-500, 500) → 地図の左上（切り出しの 15px）、右下 (500, -500) → 505px。拡大2倍、原点 (40, 100)
-    pts = trail_points([(10.0, -500.0, 500.0), (20.0, 500.0, -500.0)], (-500, -500, 500, 500), src,
-                       scale=2.0, origin=(40, 100), src_start=15.0, speed=5.0)
-    assert pts[0] == (0.0, 40 + 30, 100 + 30)          # 早送りより前の部分は 0 秒から
-    assert pts[-1] == (1.0, 40 + 1010, 100 + 1010)     # (20 - 15) / 5 = 1 秒
-    assert all(b[0] >= a[0] for a, b in zip(pts, pts[1:]))
+    trail = [(10.0, -400.0, 0.0), (15.0, -200.0, 50.0), (20.0, 0.0, 0.0), (25.0, 200.0, -50.0)]
+    pattern = render_trail_frames(trail, (-500, -500, 500, 500), src, 1000, src_start=15.0, speed=5.0,
+                                  out_duration=2.0, out_dir=tmp_path)
+    frames = sorted(tmp_path.glob("*.png"))
+    assert pattern and len(frames) == 2 * TRAIL_FPS
+    first = cv2.imread(str(frames[0]), cv2.IMREAD_UNCHANGED)
+    last = cv2.imread(str(frames[-1]), cv2.IMREAD_UNCHANGED)
+    assert first.shape == (1000, 1000, 4)
+    # 早送りより前の部分（10〜15秒）は最初から描かれ、線は伸びていく。半透明
+    assert 0 < (first[..., 3] > 0).sum() < (last[..., 3] > 0).sum()
+    assert last[..., 3].max() <= 255 * 0.7 + 1
+
+
+def test_smooth_path_keeps_ends():
+    from src.minimap import smooth_path
+    pts = [(0.0, 0.0, 0.0), (1.0, 10.0, 0.0), (2.0, 10.0, 10.0)]
+    out = smooth_path(pts)
+    assert out[0] == pts[0] and out[-1] == pts[-1] and len(out) > len(pts)
 
 
 def test_vec2_forms():

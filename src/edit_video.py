@@ -264,9 +264,12 @@ def build_travel_filter(
     map_width: int = 1000,
     out_duration: float | None = None,
     blur_fade_sec: float = 0.0,
-    trail: dict | None = None,
+    trail_input: bool = False,
 ) -> str:
     """
+    trail_input なら入力 2 番（軌跡の透過 PNG 連番、src.minimap.render_trail_frames）を
+    ミニマップの上に重ねる。
+
     早送りつなぎ用のフィルタ。ぼかした戦闘映像を背景に、ミニマップを大写しにして
     早送りマーク（▶▶）を付ける。海外の視聴者も想定し、文字は入れない。
 
@@ -280,9 +283,11 @@ def build_travel_filter(
     label = "▶▶"  # ▶▶
     fade_at = (round(out_duration - blur_fade_sec, 3)
                if blur_fade_sec > 0 and out_duration and out_duration > blur_fade_sec else None)
-    trail_vf = ""
-    if trail:
-        trail_vf = "," + _trail_filter(trail, s, map_width, ((SHORTS_WIDTH - map_width) / 2, map_y), fade_at)
+
+    def trail_vf(enable: str = "") -> str:
+        if not trail_input:
+            return ""
+        return f"[mp];[2:v]format=rgba[tr];[mp][tr]overlay=(W-w)/2:{map_y}:eof_action=pass{enable}"
     crop = _center_crop_filter(src_width, src_height)
     drawtext = (
         f"drawtext=fontfile='{_SYMBOL_FONT}':text='{label}':fontsize=96:fontcolor=white:"
@@ -295,7 +300,7 @@ def build_travel_filter(
             f"eq=brightness=-0.25[bg];"
             f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
             f"scale={map_width}:{map_h}:flags=lanczos[map];"
-            f"[bg][map]overlay=(W-w)/2:{map_y}{trail_vf},"
+            f"[bg][map]overlay=(W-w)/2:{map_y}{trail_vf()},"
             f"{drawtext}[out]"
         )
     shown = f"enable='lt(t,{fade_at})'"
@@ -306,41 +311,11 @@ def build_travel_filter(
         f"eq=brightness=-0.25[bg];"
         f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
         f"scale={map_width}:{map_h}:flags=lanczos[map];"
-        f"[bg][map]overlay=(W-w)/2:{map_y}:{shown}{trail_vf},"
+        f"[bg][map]overlay=(W-w)/2:{map_y}:{shown}{trail_vf(':' + shown)},"
         f"{drawtext}:{shown},"
         f"format=yuva420p,fade=t=out:st={fade_at}:d={blur_fade_sec}:alpha=1[blur];"
         f"[sharp][blur]overlay=0:0,format=yuv420p[out]"
     )
-
-
-TRAIL_COLOR = "0xffd21f"   # 軌跡の色（ミニマップの緑・赤と紛れない黄色）
-TRAIL_DOT = 8              # 軌跡の点の大きさ（出力 px。黒い縁 2px を外側に足す）
-
-
-def _trail_filter(trail: dict, minimap_src: dict, map_width: int, origin: tuple[float, float],
-                  fade_at: float | None) -> str:
-    """
-    陣地転換の軌跡（出発地点の白い四角 + 走った跡が伸びていく黄色の線）の drawbox 列。
-    trail = {"points": [(t, x, z)], "bounds": マップの境界, "src_start": 秒, "speed": 倍率}。
-    """
-    from src.minimap import trail_points
-    pts = trail_points(trail["points"], trail["bounds"], minimap_src, map_width / minimap_src["w"],
-                       origin, trail["src_start"], trail["speed"])
-    if not pts:
-        return "null"
-    until = f"*lt(t,{fade_at})" if fade_at is not None else ""
-    d, o = TRAIL_DOT, 2
-    out = []
-    sx, sy = pts[0][1], pts[0][2]
-    out.append(f"drawbox=x={sx - 13}:y={sy - 13}:w=26:h=26:color=black@0.9:t=5:enable='1{until}'")
-    out.append(f"drawbox=x={sx - 11}:y={sy - 11}:w=22:h=22:color=white:t=3:enable='1{until}'")
-    for t, x, y in pts:   # 黒い縁を先に全部描いてから黄色を重ねる（縁が線の上に乗らないように）
-        out.append(f"drawbox=x={x - d // 2 - o}:y={y - d // 2 - o}:w={d + 2 * o}:h={d + 2 * o}:"
-                   f"color=black@0.8:t=fill:enable='gte(t,{t}){until}'")
-    for t, x, y in pts:
-        out.append(f"drawbox=x={x - d // 2}:y={y - d // 2}:w={d}:h={d}:color={TRAIL_COLOR}:t=fill:"
-                   f"enable='gte(t,{t}){until}'")
-    return ",".join(out)
 
 
 def make_travel_clip(
@@ -356,9 +331,20 @@ def make_travel_clip(
     trail: dict | None = None,
 ) -> Path:
     """移動区間を早送りし、ミニマップ大写しのつなぎクリップ（無音）を作る。trail があれば軌跡を描く。"""
+    import shutil
+
+    from src.minimap import TRAIL_FPS, render_trail_frames
     ffmpeg = _find_ffmpeg()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     out_dur = (src_end - src_start) / speed
+    trail_inputs: list[str] = []
+    frames_dir = output_path.with_name(output_path.stem + "_trail")
+    if trail:
+        shutil.rmtree(frames_dir, ignore_errors=True)
+        pattern = render_trail_frames(trail["points"], trail["bounds"], minimap_src, 1000,
+                                      trail["src_start"], trail["speed"], out_dur, frames_dir)
+        if pattern:
+            trail_inputs = ["-framerate", str(TRAIL_FPS), "-i", pattern]
     subprocess.run(
         [
             ffmpeg,
@@ -366,9 +352,11 @@ def make_travel_clip(
             "-t", str(src_end - src_start),
             "-i", str(video_path),
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            *trail_inputs,
             "-filter_complex", build_travel_filter(src_width, src_height, minimap_src, speed,
                                                    out_duration=out_dur,
-                                                   blur_fade_sec=blur_fade_sec, trail=trail),
+                                                   blur_fade_sec=blur_fade_sec,
+                                                   trail_input=bool(trail_inputs)),
             "-map", "[out]", "-map", "1:a",
             "-t", f"{out_dur:.3f}",
             *VIDEO_ARGS,
@@ -379,6 +367,7 @@ def make_travel_clip(
         check=True,
         capture_output=True,
     )
+    shutil.rmtree(frames_dir, ignore_errors=True)
     return output_path
 
 
