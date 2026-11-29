@@ -78,7 +78,9 @@ shorts:
       dst: { w: 640, y: 940 }                # 出力1080x1920での幅と上端Y（中央寄せ）
     travel:                  # クリップ間の長距離移動を早送り＋ミニマップ大写しでつなぐ（mod v5 の位置記録が必要）
       enabled: true
-      min_distance_m: 150
+      mode: reposition       # reposition: 陣地転換だけ（src/reposition.py。止まった場所の間の直線距離150m以上、
+                             # 移動先で自分の貢献の熱が上がった移動）/ distance: 道のりだけで判定（以前の方式）
+      min_distance_m: 150    # distance のとき、この道のり以上動いた区間だけ
       target_sec: 3.0
       min_speed: 4
       max_speed: 16

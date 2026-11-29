@@ -1,0 +1,125 @@
+"""src.reposition（意味のある移動 = 陣地転換の判定）のテスト。"""
+
+from src.heat import HeatInput, build_curve
+from src.reposition import Stop, find_moves, find_stops, plan_reposition_segments
+
+
+def _track(segments):
+    """[(秒数, (x0, z0), (x1, z1))] を1秒ごとの位置列にする（等速で移動）。"""
+    out, t = [], 0.0
+    for dur, (xa, za), (xb, zb) in segments:
+        for k in range(int(dur)):
+            f = k / dur
+            out.append((t, xa + (xb - xa) * f, za + (zb - za) * f))
+            t += 1.0
+    return out
+
+
+def _wiggle(dur, x, z, amp=8.0):
+    """その場で前後に揺れる（顔出し・豚飯）。"""
+    return [(2, (x, z), (x + amp, z)), (2, (x + amp, z), (x, z))] * int(dur // 4)
+
+
+def _curve(events, dur=400.0):
+    return build_curve([HeatInput(t, xp, kind) for t, xp, kind in events], dur, xp_ref=100.0)
+
+
+class TestStops:
+    def test_wiggle_in_place_is_one_stop(self):
+        pos = _track([(20, (0, 0), (0, 0))] + _wiggle(40, 0, 0) + [(20, (0, 0), (0, 0))])
+        stops = find_stops(pos)
+        assert len(stops) == 1
+        assert stops[0].end - stops[0].start >= 70
+
+    def test_drive_between_two_places(self):
+        pos = _track([(20, (0, 0), (0, 0)), (25, (0, 0), (250, 0)), (20, (250, 0), (250, 0))])
+        a, b = find_stops(pos)
+        assert abs(a.x) < 5 and abs(b.x - 250) < 5
+
+    def test_slow_creep_is_not_a_chain_of_stops(self):
+        # 4 m/s で 160m 進む: 止まった場所に数えない（以前は 25m ごとに細切れになった）
+        pos = _track([(20, (0, 0), (0, 0)), (40, (0, 0), (160, 0)), (20, (160, 0), (160, 0))])
+        assert len(find_stops(pos)) == 2
+
+
+class TestMoves:
+    def _pos(self):
+        # 出撃地点 → A（撃ち合いなし）→ 250m 移動 → B（撃ち合い）→ 出て戻る（直線距離は小さい）
+        return _track([
+            (30, (-400, 0), (-400, 0)),
+            (30, (-400, 0), (0, 0)),          # 初動
+            (40, (0, 0), (0, 0)),             # A
+            (25, (0, 0), (250, 0)),           # 陣地転換
+            (50, (250, 0), (250, 0)),         # B
+            (15, (250, 0), (250, 200)),       # 出て行って
+            (15, (250, 200), (250, 0)),       # 戻る
+            (40, (250, 0), (250, 0)),
+        ])
+
+    def test_reposition_with_fight_after_is_meaningful(self):
+        pos = self._pos()
+        heat = _curve([(140.0, 40.0, "hit"), (140.0, 30.0, "damage")])   # B に着いて少し後に命中
+        moves = find_moves(pos, heat)
+        good = [m for m in moves if m.meaningful]
+        assert len(good) == 1
+        m = good[0]
+        assert 240 <= m.net_m <= 260 and 95 <= m.depart <= 105 and 120 <= m.arrive <= 130
+        assert m.heat_after >= 0.1 and abs(m.after_peak_t - 140.0) < 0.2
+
+    def test_initial_move_and_back_and_forth_are_not_meaningful(self):
+        pos = self._pos()
+        heat = _curve([(70.0, 50.0, "hit"), (140.0, 40.0, "hit"), (230.0, 40.0, "hit")])
+        moves = find_moves(pos, heat)
+        assert not moves[0].meaningful                      # 初動（出撃地点から）
+        assert [m for m in moves if m.meaningful and m.depart > 150] == []   # 出て戻っただけ
+
+    def test_taken_damage_does_not_count(self):
+        pos = self._pos()
+        heat = _curve([(140.0, 80.0, "taken")])             # B で撃たれただけ
+        assert not any(m.meaningful for m in find_moves(pos, heat))
+
+    def test_assist_counts(self):
+        pos = self._pos()
+        heat = _curve([])
+        heat.side_inputs = [HeatInput(140.0, 30.0, "assist")]
+        assert any(m.meaningful for m in find_moves(pos, heat))
+
+    def test_no_gain_when_already_fighting_before(self):
+        pos = self._pos()
+        heat = _curve([(95.0, 60.0, "hit"), (140.0, 30.0, "hit")])   # 出発直前の方がアツい
+        assert not any(m.meaningful for m in find_moves(pos, heat))
+
+
+def test_plan_segment_only_when_destination_fight_is_in_video():
+    pos = TestMoves()._pos()
+    heat = _curve([(140.0, 40.0, "hit"), (140.0, 30.0, "damage")])
+    segs = plan_reposition_segments([(80.0, 95.0), (135.0, 150.0)], pos, heat)
+    assert len(segs) == 1
+    s = segs[0]
+    assert s.after_clip == 0 and s.src_start >= 95.0 and s.src_end <= 135.0
+    assert s.trail and s.trail[0][0] >= 95.0
+    # 移動先の撃ち合い（140秒）が動画に入っていなければ入れない
+    assert plan_reposition_segments([(80.0, 95.0), (200.0, 210.0)], pos, heat) == []
+
+
+def test_stop_dataclass():
+    s = Stop(1.0, 2.0, 3.0, 4.0)
+    assert (s.start, s.end, s.x, s.z) == (1.0, 2.0, 3.0, 4.0)
+
+
+def test_trail_points_map_corners_and_timing():
+    from src.minimap import trail_points
+    src = {"x": 0, "y": 0, "w": 507, "h": 507}
+    # 左上の角 (-500, 500) → 地図の左上（切り出しの 15px）、右下 (500, -500) → 505px。拡大2倍、原点 (40, 100)
+    pts = trail_points([(10.0, -500.0, 500.0), (20.0, 500.0, -500.0)], (-500, -500, 500, 500), src,
+                       scale=2.0, origin=(40, 100), src_start=15.0, speed=5.0)
+    assert pts[0] == (0.0, 40 + 30, 100 + 30)          # 早送りより前の部分は 0 秒から
+    assert pts[-1] == (1.0, 40 + 1010, 100 + 1010)     # (20 - 15) / 5 = 1 秒
+    assert all(b[0] >= a[0] for a, b in zip(pts, pts[1:]))
+
+
+def test_vec2_forms():
+    from src.wot_assets import _vec2
+    assert _vec2([1.0, 2.0]) == (1.0, 2.0)
+    assert _vec2("-500.0 300.5") == (-500.0, 300.5)
+    assert _vec2({"": [3.0, 4.0]}) == (3.0, 4.0)

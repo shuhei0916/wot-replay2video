@@ -264,6 +264,7 @@ def build_travel_filter(
     map_width: int = 1000,
     out_duration: float | None = None,
     blur_fade_sec: float = 0.0,
+    trail: dict | None = None,
 ) -> str:
     """
     早送りつなぎ用のフィルタ。ぼかした戦闘映像を背景に、ミニマップを大写しにして
@@ -277,6 +278,11 @@ def build_travel_filter(
     map_h = round(s["h"] * map_width / s["w"])
     map_y = (SHORTS_HEIGHT - map_h) // 2 - 80
     label = "▶▶"  # ▶▶
+    fade_at = (round(out_duration - blur_fade_sec, 3)
+               if blur_fade_sec > 0 and out_duration and out_duration > blur_fade_sec else None)
+    trail_vf = ""
+    if trail:
+        trail_vf = "," + _trail_filter(trail, s, map_width, ((SHORTS_WIDTH - map_width) / 2, map_y), fade_at)
     crop = _center_crop_filter(src_width, src_height)
     drawtext = (
         f"drawtext=fontfile='{_SYMBOL_FONT}':text='{label}':fontsize=96:fontcolor=white:"
@@ -289,10 +295,9 @@ def build_travel_filter(
             f"eq=brightness=-0.25[bg];"
             f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
             f"scale={map_width}:{map_h}:flags=lanczos[map];"
-            f"[bg][map]overlay=(W-w)/2:{map_y},"
+            f"[bg][map]overlay=(W-w)/2:{map_y}{trail_vf},"
             f"{drawtext}[out]"
         )
-    fade_at = round(out_duration - blur_fade_sec, 3)
     shown = f"enable='lt(t,{fade_at})'"
     return (
         f"[0:v]setpts=PTS/{speed},split=3[v][mm][sh];"
@@ -301,11 +306,41 @@ def build_travel_filter(
         f"eq=brightness=-0.25[bg];"
         f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
         f"scale={map_width}:{map_h}:flags=lanczos[map];"
-        f"[bg][map]overlay=(W-w)/2:{map_y}:{shown},"
+        f"[bg][map]overlay=(W-w)/2:{map_y}:{shown}{trail_vf},"
         f"{drawtext}:{shown},"
         f"format=yuva420p,fade=t=out:st={fade_at}:d={blur_fade_sec}:alpha=1[blur];"
         f"[sharp][blur]overlay=0:0,format=yuv420p[out]"
     )
+
+
+TRAIL_COLOR = "0xffd21f"   # 軌跡の色（ミニマップの緑・赤と紛れない黄色）
+TRAIL_DOT = 8              # 軌跡の点の大きさ（出力 px。黒い縁 2px を外側に足す）
+
+
+def _trail_filter(trail: dict, minimap_src: dict, map_width: int, origin: tuple[float, float],
+                  fade_at: float | None) -> str:
+    """
+    陣地転換の軌跡（出発地点の白い四角 + 走った跡が伸びていく黄色の線）の drawbox 列。
+    trail = {"points": [(t, x, z)], "bounds": マップの境界, "src_start": 秒, "speed": 倍率}。
+    """
+    from src.minimap import trail_points
+    pts = trail_points(trail["points"], trail["bounds"], minimap_src, map_width / minimap_src["w"],
+                       origin, trail["src_start"], trail["speed"])
+    if not pts:
+        return "null"
+    until = f"*lt(t,{fade_at})" if fade_at is not None else ""
+    d, o = TRAIL_DOT, 2
+    out = []
+    sx, sy = pts[0][1], pts[0][2]
+    out.append(f"drawbox=x={sx - 13}:y={sy - 13}:w=26:h=26:color=black@0.9:t=5:enable='1{until}'")
+    out.append(f"drawbox=x={sx - 11}:y={sy - 11}:w=22:h=22:color=white:t=3:enable='1{until}'")
+    for t, x, y in pts:   # 黒い縁を先に全部描いてから黄色を重ねる（縁が線の上に乗らないように）
+        out.append(f"drawbox=x={x - d // 2 - o}:y={y - d // 2 - o}:w={d + 2 * o}:h={d + 2 * o}:"
+                   f"color=black@0.8:t=fill:enable='gte(t,{t}){until}'")
+    for t, x, y in pts:
+        out.append(f"drawbox=x={x - d // 2}:y={y - d // 2}:w={d}:h={d}:color={TRAIL_COLOR}:t=fill:"
+                   f"enable='gte(t,{t}){until}'")
+    return ",".join(out)
 
 
 def make_travel_clip(
@@ -318,8 +353,9 @@ def make_travel_clip(
     src_width: int = 1920,
     src_height: int = 1080,
     blur_fade_sec: float = 0.0,
+    trail: dict | None = None,
 ) -> Path:
-    """移動区間を早送りし、ミニマップ大写しのつなぎクリップ（無音）を作る。"""
+    """移動区間を早送りし、ミニマップ大写しのつなぎクリップ（無音）を作る。trail があれば軌跡を描く。"""
     ffmpeg = _find_ffmpeg()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     out_dur = (src_end - src_start) / speed
@@ -332,7 +368,7 @@ def make_travel_clip(
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
             "-filter_complex", build_travel_filter(src_width, src_height, minimap_src, speed,
                                                    out_duration=out_dur,
-                                                   blur_fade_sec=blur_fade_sec),
+                                                   blur_fade_sec=blur_fade_sec, trail=trail),
             "-map", "[out]", "-map", "1:a",
             "-t", f"{out_dur:.3f}",
             *VIDEO_ARGS,
@@ -429,6 +465,7 @@ def make_shorts(
     heat=None,
     hp_timeline=None,
     totals=None,
+    map_id: str | None = None,
 ) -> Path:
     """
     ハイライトイベントから YouTube Shorts 動画を生成する。
@@ -481,6 +518,16 @@ def make_shorts(
     def plan_travel(scenes):
         if not use_travel:
             return []
+        if heat is not None and tr_cfg.get("mode", "reposition") == "reposition":
+            # 陣地転換だけ（src.reposition）。前後に揺れただけの移動・何も起きなかった移動は入れない
+            from src.reposition import plan_reposition_segments
+            return plan_reposition_segments(
+                [(sc.start, sc.end) for sc in scenes], positions, heat,
+                target_sec=target_sec,
+                min_speed=tr_cfg.get("min_speed", 4.0),
+                max_speed=tr_cfg.get("max_speed", 16.0),
+                max_out_sec=max_out_sec,
+            )
         return plan_travel_segments(
             [(sc.start, sc.end) for sc in scenes], positions,
             min_distance_m=tr_cfg.get("min_distance_m", 150.0),
@@ -529,6 +576,10 @@ def make_shorts(
 
     first_shot = None
     travel_after: dict[int, object] = {}
+    map_bounds = None   # 陣地転換の軌跡を描くためのマップの境界（src.wot_assets.map_bounds）
+    if map_id and tr_cfg.get("trail", True):
+        from src.wot_assets import map_bounds as _map_bounds
+        map_bounds = _map_bounds(map_id)
     if mm_cfg is not None:
         fs_cfg = mm_cfg.get("first_shot") or {}
         if fs_cfg.get("enabled", True):
@@ -572,12 +623,17 @@ def make_shorts(
         seg = travel_after.get(i)
         if seg is not None:
             travel_out = clips_dir / f"clip_{i:03d}_travel.mp4"
+            trail = None
+            if seg.trail and map_bounds is not None:
+                trail = {"points": seg.trail, "bounds": map_bounds,
+                         "src_start": seg.src_start, "speed": seg.speed}
             make_travel_clip(video_path, seg.src_start, seg.src_end, seg.speed,
                              mm_cfg["src"], travel_out,
-                             blur_fade_sec=float(tr_cfg.get("blur_fade_sec", 0.4)))
+                             blur_fade_sec=float(tr_cfg.get("blur_fade_sec", 0.4)), trail=trail)
             clip_paths.append(travel_out)
             print(f"    早送り {seg.src_start:.0f}-{seg.src_end:.0f}s "
-                  f"({seg.distance_m:.0f}m, ×{seg.speed:g}, {seg.out_duration:.1f}s)")
+                  f"({seg.distance_m:.0f}m, ×{seg.speed:g}, {seg.out_duration:.1f}s"
+                  f"{', 軌跡あり' if trail else ''})")
 
     # クリップリストファイル（ffmpeg concat 用）
     list_file = clips_dir / "concat_list.txt"

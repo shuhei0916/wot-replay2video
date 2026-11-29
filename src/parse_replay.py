@@ -56,6 +56,7 @@ class BattleInfo:
     player_stats: PlayerStats
     battle_type: int = RANDOM_BATTLE_TYPE
     all_vehicles: list[dict] = field(default_factory=list)
+    map_id: str = ""   # 内部名（例 "11_murovanka"。クライアントの arena_defs のファイル名）
 
     @property
     def player_won(self) -> bool:
@@ -260,5 +261,6 @@ def parse_replay(path: Path) -> BattleInfo:
         player_team=player_team,
         player_stats=player_stats,
         battle_type=b1.get("battleType", RANDOM_BATTLE_TYPE),
+        map_id=b1.get("mapName", ""),
         all_vehicles=all_vehicles,
     )

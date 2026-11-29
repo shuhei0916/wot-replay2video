@@ -279,3 +279,100 @@ def ensure_totals_glow(scale: float = 2.0, wot: Path | None = None) -> list[Path
         img[..., 3] = (img[..., 3].astype(np.float32) * level).clip(0, 255).astype(np.uint8)
         cv2.imwrite(str(p), img)
     return paths
+
+
+# ---------------------------------------------------------------------------
+# マップの境界（陣地転換の軌跡をミニマップに描くため。2026-11-29）
+# ---------------------------------------------------------------------------
+
+_PACKED_XML_MAGIC = b"\x45\x4e\xa1\x62"
+
+
+def unpack_xml(data: bytes) -> dict:
+    """
+    WoT の packed XML（バイナリ形式）を {名前: 値 or 入れ子の dict} にする（同名の子はリスト）。
+    値: 文字列 / 整数 / 浮動小数のリスト / 真偽 / bytes。要素自身の値は "" キー。
+    形式: マジック4B + 版1B、名前の辞書（NUL 区切り、空文字で終わり）、ルート要素。
+    要素 = 子の数 u16、自身のデータ記述子 i32（下位28bit = 終端、上位4bit = 型）、
+    子ごとに（名前番号 u16 + 記述子 i32）、そのあとデータが順に並ぶ。
+    """
+    if data[:4] != _PACKED_XML_MAGIC:
+        raise ValueError("packed XML ではありません")
+    pos = 5
+    names = []
+    while True:
+        end = data.index(b"\0", pos)
+        if end == pos:
+            pos += 1
+            break
+        names.append(data[pos:end].decode("utf-8", "replace"))
+        pos = end + 1
+
+    def read_value(kind: int, raw: bytes):
+        if kind == 1:
+            return raw.decode("utf-8", "replace")
+        if kind == 2:
+            return int.from_bytes(raw, "little", signed=True) if raw else 0
+        if kind == 3:
+            return list(struct.unpack(f"<{len(raw) // 4}f", raw))
+        if kind == 4:
+            return bool(raw and raw[0])
+        return raw
+
+    def read_element(p: int) -> tuple[dict, int]:
+        count = struct.unpack_from("<H", data, p)[0]
+        p += 2
+        self_desc = struct.unpack_from("<i", data, p)[0]
+        p += 4
+        children = []
+        for _ in range(count):
+            idx, desc = struct.unpack_from("<Hi", data, p)
+            p += 6
+            children.append((idx, desc))
+        base = p
+        out: dict = {}
+        self_end = self_desc & 0x0FFFFFFF
+        out[""] = read_value(self_desc >> 28, data[base:base + self_end])
+        prev = self_end
+        for idx, desc in children:
+            end, kind = desc & 0x0FFFFFFF, desc >> 28
+            if kind == 0:
+                val, _ = read_element(base + prev)
+            else:
+                val = read_value(kind, data[base + prev:base + end])
+            key = names[idx] if idx < len(names) else str(idx)
+            if key in out:
+                if not isinstance(out[key], list) or kind == 3:
+                    out[key] = [out[key]]
+                out[key].append(val)
+            else:
+                out[key] = val
+            prev = end
+        return out, base + prev
+
+    return read_element(pos)[0]
+
+
+def _vec2(v) -> tuple[float, float]:
+    """packed XML の2次元の値（浮動小数のリスト / "x y" の文字列 / 自身の値を持つ要素）。"""
+    if isinstance(v, dict):
+        v = v[""]
+    if isinstance(v, str):
+        v = [float(s) for s in v.split()]
+    return float(v[0]), float(v[1])
+
+
+def map_bounds(map_name: str, wot: Path | None = None) -> tuple[float, float, float, float] | None:
+    """
+    マップの境界 (x_min, z_min, x_max, z_max)（ゲーム内の座標、メートル）。ミニマップは
+    この範囲をそのまま正方形に描いている。map_name はリプレイの mapName（例 "11_murovanka"）。
+    """
+    wot = Path(wot) if wot is not None else wot_dir()
+    try:
+        z = zipfile.ZipFile(wot / "res" / "packages" / "scripts.pkg")
+        tree = unpack_xml(z.read(f"scripts/arena_defs/{map_name}.xml"))
+        box = tree["boundingBox"]
+        (x0, z0), (x1, z1) = _vec2(box["bottomLeft"]), _vec2(box["upperRight"])
+        return float(x0), float(z0), float(x1), float(z1)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, struct.error, TypeError):
+        return None

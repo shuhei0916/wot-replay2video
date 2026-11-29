@@ -17,7 +17,7 @@ reddit r/WorldofTanks 92c3c4 "Approximate XP calculation values"）。経験値�
 呼び出し側は従来の場面単位の選択（edit_video.select_scenes）を使う。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +27,7 @@ XP_PER_DAMAGE = 0.1
 XP_PER_DAMAGING_HIT = 10.0
 XP_PER_KILL = 54.0
 XP_PER_SPOT = 7.2
+XP_PER_ASSIST = 0.05   # アシスト（偵察・履帯・スタン）1ダメージあたり。仮に与ダメの半分（2026-11-29）
 
 # 経験値に出ない、映像としての見どころ（経験値換算）
 DRAMA_KILL = 0.0               # 撃破の上乗せ（2026-11-27: 経験値どおりにする。撃破は経験値54だけで十分目立つ）
@@ -74,6 +75,7 @@ class HeatCurve:
     dt: float
     xp_ref: float
     inputs: list[HeatInput]
+    side_inputs: list[HeatInput] = field(default_factory=list)  # 曲線には入れない出来事（アシスト等。陣地転換の判定用）
 
     def at(self, t: float) -> float:
         i = int(round(t / self.dt))
@@ -432,4 +434,26 @@ def load_heat(recording_path: Path, type_comp_descr: int | None, duration: float
     inputs = heat_inputs(data, rec_start)
     if inputs is None:
         return None
-    return build_curve(inputs, duration, xp_reference(type_comp_descr))
+    curve = build_curve(inputs, duration, xp_reference(type_comp_descr))
+    curve.side_inputs = assist_inputs(data, rec_start)
+    return curve
+
+
+_ASSIST_EVENTS = ("RADIO_ASSIST", "TRACK_ASSIST", "STUN_ASSIST")
+
+
+def assist_inputs(data: dict, rec_start_epoch: float) -> list[HeatInput]:
+    """mod v10 の戦果イベントのアシスト（偵察・履帯・スタン）。見どころ曲線には入れない（陣地転換の判定用）。"""
+    out = []
+    for e in data.get("events", []):
+        if e.get("type") != "battle_event" or e.get("name") not in _ASSIST_EVENTS:
+            continue
+        d = e.get("details")
+        amount = d[0] if isinstance(d, list) and d and isinstance(d[0], (int, float)) else 0
+        try:
+            ts = round(float(e["epoch"]) - rec_start_epoch, 2)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if amount and ts >= 0:
+            out.append(HeatInput(ts, XP_PER_ASSIST * amount, "assist"))
+    return sorted(out, key=lambda h: h.timestamp)

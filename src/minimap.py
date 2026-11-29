@@ -14,7 +14,7 @@ ffmpeg のフィルタ組み立ては edit_video 側。ここはテスト可能�
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.config import load_config
@@ -30,6 +30,8 @@ class TravelSegment:
     src_end: float       # 元動画での終了秒
     speed: float         # 再生速度倍率
     distance_m: float    # 区間内の移動距離（メートル）
+    # 陣地転換（src.reposition）のとき: 出発地点から到着までの自車位置 (t, x, z)。軌跡の描画に使う
+    trail: list = field(default_factory=list)
 
     @property
     def out_duration(self) -> float:
@@ -169,3 +171,47 @@ def plan_first_shot_overlay(
                     show_from = max(0.0, show_to - duration_sec)
                 return i, round(show_from, 2), round(show_to, 2)
     return None
+
+
+def map_area(minimap_src: dict) -> tuple[float, float]:
+    """
+    ミニマップの切り出し（minimap.src）の中で、地図が描かれている正方形の (左上のずれ, 一辺)。
+    上端・左端にマス目の番号の帯がある。横浜PCの 507px で実測: 15px ずれて一辺 490px
+    （マス目 49px × 10。2026-11-29、自車アイコンと位置の記録が一致することを確認）。
+    config の minimap.src.map_area {off, size} で上書きできる。
+    """
+    area = minimap_src.get("map_area") or {}
+    w = float(minimap_src["w"])
+    return float(area.get("off", w * 15 / 507)), float(area.get("size", w * 490 / 507))
+
+
+def trail_points(trail: list[tuple[float, float, float]], bounds: tuple[float, float, float, float],
+                 minimap_src: dict, scale: float, origin: tuple[float, float],
+                 src_start: float, speed: float, step_px: float = 4.0) -> list[tuple[float, int, int]]:
+    """
+    軌跡を出力画面上の点列 [(早送りクリップ内の秒, x, y)] にする。点は step_px ごとに補間する。
+    早送りより前（出発から src_start まで）の部分は 0 秒から見えている。
+    bounds = マップの境界 (x_min, z_min, x_max, z_max)、scale = 切り出し → 出力の拡大率、
+    origin = 出力画面での切り出しの左上。
+    """
+    off, size = map_area(minimap_src)
+    x0, z0, x1, z1 = bounds
+
+    def px(x, z):
+        u = off + (x - x0) / (x1 - x0) * size
+        v = off + (z1 - z) / (z1 - z0) * size
+        return origin[0] + u * scale, origin[1] + v * scale
+
+    out: list[tuple[float, int, int]] = []
+    for (ta, xa, za), (tb, xb, zb) in zip(trail, trail[1:]):
+        (ua, va), (ub, vb) = px(xa, za), px(xb, zb)
+        n = max(1, int(math.hypot(ub - ua, vb - va) / step_px))
+        for k in range(n):
+            f = k / n
+            t = ta + (tb - ta) * f
+            out.append((max(0.0, round((t - src_start) / speed, 3)),
+                        round(ua + (ub - ua) * f), round(va + (vb - va) * f)))
+    if trail:
+        u, v = px(trail[-1][1], trail[-1][2])
+        out.append((max(0.0, round((trail[-1][0] - src_start) / speed, 3)), round(u), round(v)))
+    return out

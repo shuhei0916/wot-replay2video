@@ -371,6 +371,16 @@ def _load_totals(recording_path: Path):
     return load_totals(recording_path)
 
 
+def _map_id(replay_path: Path | None) -> str | None:
+    """リプレイのマップの内部名（例 "11_murovanka"。陣地転換の軌跡を描くのに使う）。"""
+    if replay_path is None:
+        return None
+    try:
+        return parse_replay(replay_path).map_id or None
+    except Exception:
+        return None
+
+
 def make_highlight_shorts(recording_path: Path, replay_path: Path | None = None) -> Path | None:
     """
     録画からハイライトを検出して Shorts 動画を生成する。
@@ -392,6 +402,7 @@ def make_highlight_shorts(recording_path: Path, replay_path: Path | None = None)
     make_shorts(recording_path, events, shorts_path, positions=load_positions(recording_path),
                 heat=_load_heat_curve(recording_path, replay_path),
                 hp_timeline=_load_hp_timeline(recording_path, replay_path),
+                map_id=_map_id(replay_path),
                 totals=_load_totals(recording_path))
     return shorts_path
 
