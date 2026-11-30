@@ -110,7 +110,7 @@ class TestEngagements:
         segs, _ = select_engagements(c, max_total=16.0, seed="rec", min_total=0.0)
         assert any(a <= 20 <= b for a, b in segs)
         assert any(a <= 100 <= b for a, b in segs)
-        assert not any(a <= 260 <= b for a, b in segs)
+        assert not (any(a <= 180 <= b for a, b in segs) and any(a <= 260 <= b for a, b in segs))   # 尺に両方は入らない
         assert sum(b - a for a, b in segs) <= 16.0
 
     def test_min_score_and_floor(self):
@@ -273,3 +273,15 @@ def test_long_engagement_is_split_to_fit_budget():
     segs, _ = select_engagements(c, max_total=300.0, seed="rec", min_total=0.0)
     # 最初の有効打の部分（総尺の25%まで）を先に確保し、残りは重なりの処理で続けて入る
     assert len(segs) <= 2 and sum(b - a for a, b in segs) > 80.0
+
+
+def test_split_pieces_compete_with_other_engagements():
+    # T29 で起きたこと: 一番点数の高い長い撃ち合い（普通の命中の連続 + 大ダメ）を分けた破片が、
+    # 別の撃ち合いの撃破より先に尺を使い切っていた。破片も全体で点数順に比べる
+    long_fight = [(100 + 11 * k, 250) for k in range(6)] + [(166, 1200)]   # 100〜170秒
+    c = _shots([(20, 300)] + long_fight + [(230, 500)])
+    c.inputs.append(HeatInput(230.3, XP_PER_KILL, "kill"))   # 230秒に撃破
+    c.inputs.sort(key=lambda h: h.timestamp)
+    segs, _ = select_engagements(c, max_total=25.0, seed="rec", min_total=0.0)
+    assert any(a <= 230 <= b for a, b in segs)               # 撃破は入る
+    assert any(a <= 166 <= b for a, b in segs)               # 長い撃ち合いの大ダメも入る

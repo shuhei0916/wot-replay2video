@@ -51,6 +51,7 @@ FALLBACK_RELOAD_SEC = 10.0  # 射撃が少なくて装填時間を推定でき�
 MAX_SEGMENT_RATIO = 0.35  # 1区間の長さの上限（総尺に対する割合）。超える撃ち合いは間隔の大きいところで分ける
                           # （40秒版で、待ちを含む27秒の撃ち合い1つが尺の大半を占めていた）
 FIRST_HIT_RATIO = 0.25    # 先に確保する「最初の有効打」の部分の長さの上限（総尺に対する割合）
+MIN_SPLIT_GAP_SEC = 1.0   # 撃ち合いを分けるのは、出来事の間隔がこれ以上あるところだけ
 MIN_SCORE = 0.1          # 点数がこれ未満の撃ち合いは選ばない（T29 の普通の命中1発で約0.2）
 MIN_SCORE_FLOOR = 0.03   # 総尺が MIN_TOTAL_SEC に届かないとき、ここまで下げてよい
 LEAD_SEC = 2.5           # 区間の頭に足す照準の溜め
@@ -261,9 +262,24 @@ def split_engagement(e: Engagement, curve: HeatCurve, seed: str) -> list[Engagem
         return []
     gaps = [b.timestamp - a.timestamp for a, b in zip(ev, ev[1:])]
     i = max(range(len(gaps)), key=lambda k: gaps[k])
-    if gaps[i] <= 0:
+    if gaps[i] < MIN_SPLIT_GAP_SEC:   # 同じ瞬間の出来事（射撃・命中・ダメージ）は分けない
         return []
     return [_engagement(ev[:i + 1], curve, seed), _engagement(ev[i + 1:], curve, seed)]
+
+
+def _priority(e: Engagement) -> float:
+    """1秒あたりの点数（尺が限られるので、短くて濃い場面を先に。合計点の順だと自動装填砲の
+    10〜13秒の撃ち合いが丸ごと入り、40秒版が4区間で埋まって撃破を取りこぼした）。"""
+    return e.score / max(e.duration, 1.0)
+
+
+def _best_priority(e: Engagement, curve: HeatCurve, seed: str, depth: int = 0) -> float:
+    """e とそれを分けた破片の中で一番濃い値（長い撃ち合いの中の撃破の瞬間を、分ける前から評価する）。"""
+    best = _priority(e)
+    if depth < 12:
+        for part in split_engagement(e, curve, seed):
+            best = max(best, _best_priority(part, curve, seed, depth + 1))
+    return best
 
 
 def select_engagements(curve: HeatCurve, max_total: float, seed: str = "",
@@ -272,7 +288,7 @@ def select_engagements(curve: HeatCurve, max_total: float, seed: str = "",
     """
     撃ち合いを選ぶ。試合で最初の有効打の撃ち合いを先に確保し（reserve_first_hit）、残りを
     点数の高い順に max_total まで。残りの尺に入らない長い撃ち合いは、出来事の間隔が一番大きい
-    ところで分けて（split_engagement）候補に戻す。尺に余裕のある版では撃ち合いはそのまま、
+    ところで分けて（split_engagement）、破片を全体の候補の列に戻す（他の撃ち合いと点数で比べる）。尺に余裕のある版では撃ち合いはそのまま、
     きつい版（40秒）では装填待ちや様子見の間が切られて一番良い部分が残る。
     点数が min_score 未満は選ばない。総尺が min_total に届かなければ MIN_SCORE_FLOOR 以上から足す。
     Returns: (区間（時系列順・近いものはつなぐ）, 点数の下限)
@@ -281,23 +297,52 @@ def select_engagements(curve: HeatCurve, max_total: float, seed: str = "",
     chosen: list[Engagement] = []
     total = 0.0
     max_seg = max_total * MAX_SEGMENT_RATIO
+    # 尺がきついか（選ぶ候補を全部入れると max_total を超える）。きついときは撃ち合いを濃い部分に
+    # 分けて比べる（40秒版）。余裕があるときは撃ち合いをそのまま入れる（上限なし版で流れを残す）
+    tight = sum(e.duration for e in engs if e.score >= min_score) > max_total
 
-    def fit(e: Engagement, floor: float) -> None:
-        """e が入ればとる。入らなければ分けて、点数の高い方から再帰的に試す。"""
+    def overlaps(e: Engagement) -> bool:
+        return any(e.first <= c.last and c.first <= e.last for c in chosen)
+
+    def fill(cands: list[Engagement], floor: float, until: float) -> None:
+        """
+        候補を1つの列（1秒あたりの点数の高い順）にして選ぶ。入らない撃ち合いは分けて、破片を同じ列に戻す
+        （破片も他の撃ち合いと点数で比べる。2026-11-30: 以前は破片をその撃ち合いの中だけで
+        入れられるだけ入れていて、T29 で普通の命中の破片が別の撃ち合いの撃破より先に尺を使い切った）。
+        """
+        import heapq
         nonlocal total
-        if e.score < floor or total >= max_total:
-            return
-        if any(e.first <= c.last and c.first <= e.last for c in chosen):   # 選んだ部分と重なる
-            rest = [h for h in e.events if not any(c.first <= h.timestamp <= c.last for c in chosen)]
-            if rest and len(rest) < len(e.events):
-                fit(_engagement(rest, curve, seed), floor)
-            return
-        if total + e.duration <= max_total and e.duration <= max_seg:
-            chosen.append(e)
-            total += e.duration
-            return
-        for part in sorted(split_engagement(e, curve, seed), key=lambda x: -x.score):
-            fit(part, floor)
+        def key(x: Engagement) -> float:
+            return _best_priority(x, curve, seed) if tight else _priority(x)
+
+        heap = [(-key(c), k, c) for k, c in enumerate(cands)]
+        heapq.heapify(heap)
+        k = len(heap)
+        while heap and total < until:
+            _, _, c = heapq.heappop(heap)
+            if c.score < floor:
+                continue
+            if overlaps(c):   # 選んだ部分と重なる → 重ならない残りを候補に戻す
+                rest = [h for h in c.events if not any(x.first <= h.timestamp <= x.last for x in chosen)]
+                if rest and len(rest) < len(c.events):
+                    r = _engagement(rest, curve, seed)
+                    heapq.heappush(heap, (-key(r), k, r))
+                    k += 1
+                continue
+            parts = split_engagement(c, curve, seed) if tight else []
+            if parts and key(c) > _priority(c):
+                # 尺がきつい版: 分けた方が濃い破片がある（撃破の瞬間など）なら、分けて破片で比べる
+                for part in parts:
+                    heapq.heappush(heap, (-key(part), k, part))
+                    k += 1
+                continue
+            if total + c.duration <= max_total and c.duration <= max_seg:
+                chosen.append(c)
+                total += c.duration
+                continue
+            for part in split_engagement(c, curve, seed):
+                heapq.heappush(heap, (-key(part), k, part))
+                k += 1
 
     good = shot_outcomes(curve)[0]
     first = None
@@ -311,13 +356,12 @@ def select_engagements(curve: HeatCurve, max_total: float, seed: str = "",
                 if not parts:
                     break
                 part = next((x for x in parts if x.first <= good[0] <= x.last), parts[0])
-            fit(part, 0.0)
-    for e in sorted(engs, key=lambda e: -e.score):   # 確保した撃ち合いの残りも重なりの処理で候補になる
-        fit(e, min_score)
+            if part.duration <= max_total:   # 1区間の上限（max_seg）は確保する部分には当てない
+                chosen.append(part)
+                total += part.duration
+    fill(engs, min_score, max_total)   # 確保した撃ち合いの残りも、重なりの処理で候補に戻る
     if total < min_total:
-        for e in sorted(engs, key=lambda e: -e.score):
-            if total < min_total:
-                fit(e, MIN_SCORE_FLOOR)
+        fill(engs, MIN_SCORE_FLOOR, min_total)
     return _merge([(e.start, e.end) for e in chosen]), min_score
 
 
