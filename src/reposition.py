@@ -233,3 +233,43 @@ def plan_reposition_segments(clip_windows: list[tuple[float, float]], positions,
                                  speed=round(speed, 2), distance_m=m.net_m,
                                  trail=[p for p in positions if m.depart <= p[0] <= e]))
     return out
+
+
+def plan_gap_moves(clip_windows: list[tuple[float, float]], positions,
+                   min_net_m: float = MIN_NET_M, target_sec: float = 3.0, min_speed: float = 4.0,
+                   max_speed: float = 16.0, max_out_sec: float = 5.0, depart_m: float = 10.0):
+    """
+    場面と場面の間の移動（2026-11-30 試作）。場面 i の終わりの位置と場面 i+1 の始まりの位置の
+    直線距離が min_net_m 以上なら、その間の道のりを早送り + 軌跡で見せる。
+
+    - 前後に揺れただけの移動は直線距離が小さいので入らない
+    - 何回かに分かれた移動も1本の軌跡になる（T29 / Murovanka 216〜267秒: 215m + 63m）
+    - 移動先が選ばれた場面なので、熱の比較はしない
+    早送りにするのは、場面 i の位置を depart_m 以上離れてから、場面 i+1 の位置の depart_m 以内に
+    着くまで。最高速でも max_out_sec に収まらなければ到着直前の部分（軌跡は出発から描く）。
+    """
+    from src.minimap import TravelSegment
+    out = []
+    for i, ((_, end_a), (start_b, _)) in enumerate(zip(clip_windows, clip_windows[1:])):
+        pa, pb = _pos_at(positions, end_a), _pos_at(positions, start_b)
+        if pa is None or pb is None:
+            continue
+        net = math.hypot(pb[1] - pa[1], pb[2] - pa[2])
+        if net < min_net_m:
+            continue
+        inside = [p for p in positions if end_a <= p[0] <= start_b]
+        left = next((p[0] for p in inside if math.hypot(p[1] - pa[1], p[2] - pa[2]) > depart_m), None)
+        arrived = next((p[0] for p in inside if left is not None and p[0] > left
+                        and math.hypot(p[1] - pb[1], p[2] - pb[2]) <= depart_m), None)
+        if left is None:
+            continue
+        s, e = max(end_a, left - 1.0), min(start_b, arrived if arrived is not None else start_b)
+        if e - s < 2.0:
+            continue
+        span = e - s
+        speed = min(max(span / target_sec, min_speed), max_speed)
+        s_ff = e - max_out_sec * speed if span / speed > max_out_sec else s
+        out.append(TravelSegment(after_clip=i, src_start=round(s_ff, 2), src_end=round(e, 2),
+                                 speed=round(speed, 2), distance_m=round(net, 1),
+                                 trail=[p for p in positions if s <= p[0] <= e]))
+    return out

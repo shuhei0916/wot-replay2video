@@ -507,7 +507,18 @@ def make_shorts(
     def plan_travel(scenes):
         if not use_travel:
             return []
-        if heat is not None and tr_cfg.get("mode", "reposition") == "reposition":
+        mode = tr_cfg.get("mode", "gap")
+        if mode == "gap":
+            # 場面と場面の間で位置が大きく変わったら、その間の道のり（src.reposition.plan_gap_moves）
+            from src.reposition import plan_gap_moves
+            return plan_gap_moves(
+                [(sc.start, sc.end) for sc in scenes], positions,
+                target_sec=target_sec,
+                min_speed=tr_cfg.get("min_speed", 4.0),
+                max_speed=tr_cfg.get("max_speed", 16.0),
+                max_out_sec=max_out_sec,
+            )
+        if heat is not None and mode == "reposition":
             # 陣地転換だけ（src.reposition）。前後に揺れただけの移動・何も起きなかった移動は入れない
             from src.reposition import plan_reposition_segments
             return plan_reposition_segments(

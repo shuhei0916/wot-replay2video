@@ -145,3 +145,16 @@ def test_same_move_used_once_when_a_clip_sits_inside_it():
     segs = plan_reposition_segments([(80.0, 95.0), (110.0, 113.0), (135.0, 150.0)], pos, heat)
     assert [s.after_clip for s in segs] == [1]
     assert segs[0].trail[0][0] < 110.0      # 軌跡は出発から
+
+
+def test_gap_moves_between_scenes():
+    from src.reposition import plan_gap_moves
+    # A(0,0) で場面 → 2回に分けて前進（150m + 80m、途中で止まる）→ B で場面。前後に揺れるだけの間は入れない
+    pos = _track([(30, (0, 0), (0, 0)), (12, (0, 0), (150, 0)), (15, (150, 0), (150, 0)),
+                  (8, (150, 0), (230, 0)), (40, (230, 0), (230, 0))] + _wiggle(40, 230, 0))
+    segs = plan_gap_moves([(20.0, 28.0), (70.0, 80.0), (100.0, 110.0)], pos)
+    assert len(segs) == 1 and segs[0].after_clip == 0
+    s = segs[0]
+    assert 220 <= s.distance_m <= 240                     # 2回の移動の合計の直線距離
+    assert 28.0 <= s.src_start and s.src_end <= 70.0
+    assert s.trail[0][0] <= 31.0 and s.trail[-1][0] >= 64.0   # 軌跡は出発から到着まで
