@@ -1,4 +1,4 @@
-# 夜間の自動バッチを登録する（出かけている間、決まった時刻だけ PC を起こして録画・アップロードし、スリープに戻す）
+﻿# 夜間の自動バッチを登録する（出かけている間、決まった時刻だけ PC を起こして録画・アップロードし、スリープに戻す）
 #   登録:   powershell -ExecutionPolicy Bypass -File scripts\register_night_batch.ps1 -At 02:00 -Count 4
 #   テスト: powershell -ExecutionPolicy Bypass -File scripts\register_night_batch.ps1 -TestInMinutes 5 -Count 1
 #   削除:   powershell -ExecutionPolicy Bypass -File scripts\register_night_batch.ps1 -Remove
