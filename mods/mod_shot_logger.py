@@ -2,7 +2,7 @@
 # WoT の組み込み Python は 2.7。py2.7 でコンパイルした .pyc を
 # res_mods/<version>/scripts/client/ に配置する（ソース .py は無視される）。
 """
-mod_shot_logger v10 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
+mod_shot_logger v11 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
 
 設計:
 - 各イベントに壁時計時刻 (epoch) を記録する。録画開始時刻(パイプライン側が
@@ -43,6 +43,11 @@ mod_shot_logger v10 - リプレイ再生中の射撃・被弾・与ダメージ�
   溜まり、毎秒ファイル全体を書き直すので、続けて遊ぶとカクつきの原因になりえた。
   BattleReplay.g_replayCtrl.isPlaying が真のときだけ記録し、普段のプレイでは何もしない。
   あわせて2試合目が始まったら記録をリセットする
+- バージョン違いの確認を自動で受け入れる（v11、2026-12-02）: クライアントの小さな更新（2.4.2.0 → 2.4.2.1）
+  の後、それ以前に記録したリプレイを再生すると「バージョンが違う」確認ダイアログが出て、無人の録画が
+  止まる（手で「無視」すれば再生できる）。BattleReplay.onClientVersionDiffers は、スクリプトの
+  モーダルウィンドウが無効なときは acceptVersionDiffering() で自動的に受け入れる作りなので、
+  常にその経路を通す。リプレイ再生時にだけ呼ばれるので、普段のプレイには影響しない。
 - プレイヤー側（PlayerAvatar）のフック（v10、2026-11-28）: 以前は onArenaPeriodChange を先に
   張ろうとして、2.4.2.0 では内部名（__onArenaPeriodChange）に変わっていたため毎回失敗し、後続も
   張れていなかった（game.log の "Avatar hook gave up"）。メソッドごとに独立して張る:
@@ -135,7 +140,7 @@ def _record(kind, **extra):
 import BigWorld  # noqa: E402
 
 _write()  # ロード確認用の初期書き出し
-BigWorld.logInfo(MOD_NAME, 'v10 loaded. output -> ' + OUTPUT_PATH, None)
+BigWorld.logInfo(MOD_NAME, 'v11 loaded. output -> ' + OUTPUT_PATH, None)
 
 
 # --------------------------------------------------------------------------
@@ -451,6 +456,36 @@ def _try_hook_avatar(attempt=0):
 BigWorld.callback(2.0, lambda: _try_hook_avatar())
 
 
+def _hook_version_differs():
+    """リプレイのバージョン違いの確認ダイアログを出さずに受け入れる（v11）。"""
+    try:
+        import BattleReplay as _BR
+        cls = _BR.BattleReplay
+
+        def _accept(self, *args, **kwargs):
+            BigWorld.logInfo(MOD_NAME, 'replay client version differs: accepted automatically', None)
+            try:
+                _record('replay_version_differs')
+            except Exception:
+                pass
+            return self.acceptVersionDiffering()
+
+        cls.onClientVersionDiffers = _accept
+        # BattleReplay.__init__ はこのメソッドを WGReplayController のコールバックに登録している
+        # （clientVersionDiffersCallback）。mod より先にインスタンスができていたら、登録し直す
+        rc = getattr(_BR, 'g_replayCtrl', None)
+        ctrl = getattr(rc, '_BattleReplay__replayCtrl', None) if rc is not None else None
+        if ctrl is not None:
+            ctrl.clientVersionDiffersCallback = rc.onClientVersionDiffers
+        BigWorld.logInfo(MOD_NAME, 'BattleReplay.onClientVersionDiffers hook installed (instance: %s)'
+                         % (ctrl is not None), None)
+    except Exception as ex:
+        BigWorld.logWarning(MOD_NAME, 'version differs hook failed: ' + str(ex), None)
+
+
+_hook_version_differs()
+
+
 # --------------------------------------------------------------------------
 # 自車位置のサンプリング（v5）: 戦闘中（playerVehicleID がある間）だけ
 # 1秒ごとに x, z を記録する。動画側で「クリップ間の長距離移動」を判定し、
@@ -723,4 +758,4 @@ def _tick():
 
 
 BigWorld.callback(1.0, _tick)
-BigWorld.logInfo(MOD_NAME, 'v10 auto-shoot / camera watcher started', None)
+BigWorld.logInfo(MOD_NAME, 'v11 auto-shoot / camera watcher started', None)

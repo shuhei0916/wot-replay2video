@@ -68,6 +68,10 @@ def _select_worthy(
     if min_mastery is None:
         min_mastery = cfg.get("min_mastery", DEFAULT_MIN_MASTERY)
     random_only = cfg.get("random_battles_only", True)
+    # 選ぶ基準: wnx（既定。自分も Web も1戦の WNX が min_wnx 以上）/ legacy（以前の撃破・与ダメ・勲章 + Web は WN8）
+    from src.wnx import UNICUM_WNX
+    use_wnx = cfg.get("criteria", "wnx") == "wnx"
+    min_wnx = float(cfg.get("min_wnx", UNICUM_WNX))
 
     from src.collect_web import interleave, is_web_replay, web_config
     web_cfg = web_config()
@@ -84,6 +88,16 @@ def _select_worthy(
             print(f"  除外（ランダム戦以外: battleType={info.battle_type}）: {p.name}")
             continue
         stats = info.player_stats
+        if use_wnx:
+            # 自分のリプレイも Web 由来も同じ基準: その1戦の WNX がユニカム（2884）以上（2026-12-02〜）
+            wnx = info.wnx or 0
+            if wnx < min_wnx:
+                print(f"  除外（WNX {wnx:.0f} < {min_wnx:.0f}）: {p.name}")
+            elif is_web_replay(p):
+                web_kept.append((wnx, p))   # Web 由来は WNX の高い順に録画する
+            else:
+                kept.append(p)
+            continue
         if is_web_replay(p):
             # Web 由来は WN8 だけで判定し、高い順に録画する
             wn8 = info.wn8 or 0

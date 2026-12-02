@@ -16,7 +16,10 @@ replays:
 
 batch:
   filter_enabled: true       # 録画前に戦闘結果で「見せ場のある試合」だけに絞る
-  min_kills: 2               # 以下のいずれかを満たせば録画する（OR 条件）
+  criteria: wnx              # wnx: 自分も Web 由来も、その1戦の WNX（Tomato.gg。アシストを含み偵察役も評価できる）が
+                             # min_wnx 以上（2026-12-02〜）/ legacy: 下の撃破・与ダメ・勲章（Web は web.min_wn8）
+  min_wnx: 2884              # Tomato.gg の色でユニカム（紫）の始まり。WN8 の 3015 に当たる（上位0.46%）
+  min_kills: 2               # criteria: legacy のとき、以下のいずれかを満たせば録画する（OR 条件）
   min_damage: 1500
   min_mastery: 3             # 3 = 1級, 4 = M章
   random_battles_only: true  # ランダム戦以外（Story Mode/Epic Random等、battleType!=1）は

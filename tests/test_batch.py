@@ -77,15 +77,24 @@ class TestHasResult:
         assert _has_result(FIXTURE_REPLAY)
 
 
-class TestSelectWorthy:
-    """フィクスチャリプレイの成績: 1kill / 974dmg / M章2級。"""
+LEGACY = {"batch": {"criteria": "legacy"}}
 
-    def test_below_default_thresholds_excluded(self, tmp_path):
+
+class TestSelectWorthy:
+    """フィクスチャリプレイの成績: 1kill / 974dmg / M章2級（以前の基準 legacy で判定）。"""
+
+    @staticmethod
+    def _legacy(monkeypatch):
+        monkeypatch.setattr(batch, "load_config", lambda: LEGACY)
+
+    def test_below_default_thresholds_excluded(self, tmp_path, monkeypatch):
+        self._legacy(monkeypatch)
         replay = tmp_path / FIXTURE_REPLAY.name
         shutil.copy(FIXTURE_REPLAY, replay)
         assert _select_worthy([replay], min_kills=2, min_damage=1500, min_mastery=3) == []
 
-    def test_lower_thresholds_included(self, tmp_path):
+    def test_lower_thresholds_included(self, tmp_path, monkeypatch):
+        self._legacy(monkeypatch)
         replay = tmp_path / FIXTURE_REPLAY.name
         shutil.copy(FIXTURE_REPLAY, replay)
         assert _select_worthy([replay], min_kills=1, min_damage=1500, min_mastery=3) == [replay]
@@ -121,7 +130,7 @@ class TestSelectWorthyRandomBattlesOnly:
         )
         monkeypatch.setattr(
             batch, "load_config",
-            lambda: {"batch": {"random_battles_only": False}},
+            lambda: {"batch": {"random_battles_only": False, "criteria": "legacy"}},
         )
         assert _select_worthy([p]) == [p]
 
@@ -160,3 +169,34 @@ def test_process_replays_stops_after_max_count(tmp_path, monkeypatch):
     monkeypatch.setattr(batch, "process_replay", lambda p: seen.append(p) or p)
     batch.process_replays(paths, preflight=False, max_count=2)
     assert seen == paths[:2]
+
+
+
+class TestSelectWorthyWnx:
+    """既定の基準: 自分も Web 由来も、その1戦の WNX がユニカム（2884）以上（2026-12-02〜）。"""
+
+    def test_fixture_passes_by_assist(self, tmp_path, monkeypatch):
+        # フィクスチャ（Type 58）: 974dmg / 1kill だが偵察 + 履帯アシスト 1173 → WNX 約3319（WN8 は約2315）
+        monkeypatch.setattr(batch, "load_config", lambda: {"batch": {}})
+        replay = tmp_path / FIXTURE_REPLAY.name
+        shutil.copy(FIXTURE_REPLAY, replay)
+        assert _select_worthy([replay]) == [replay]
+
+    def test_threshold_applies_to_own_and_web(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(batch, "load_config", lambda: {"batch": {"min_wnx": 4000}})
+        own = tmp_path / FIXTURE_REPLAY.name
+        web = tmp_path / "20260604_1729_china-Ch20_Type58_web-wot_record-1.wotreplay"
+        shutil.copy(FIXTURE_REPLAY, own)
+        shutil.copy(FIXTURE_REPLAY, web)
+        assert _select_worthy([own, web]) == []
+
+
+def test_battle_wnx_formula():
+    from src.wnx import _expected, battle_wnx
+    tid, exp = next(iter(_expected().items()))
+    # 期待値ちょうどの成績: rDAMAGEc = 0.78、frags は 1、spots は上限 rDAMAGEc + 0.2 = 0.98 で頭打ち
+    raw = 750 * 0.78 + 200 * 1.0 + 50 * 0.98
+    want = raw * (raw / 1000) ** 0.45 * 1.65
+    got = battle_wnx(tid, exp["expDamage"], exp["expAssist"], exp["expFrag"], exp["expSpot"])
+    assert abs(got - want) < 1e-6
+    assert battle_wnx(999_999_999, 1000, 0, 1, 1) is None

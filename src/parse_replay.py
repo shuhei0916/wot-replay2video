@@ -35,7 +35,8 @@ class PlayerStats:
     type_comp_descr: int = 0          # 車両ID（WN8 期待値表の IDNum）
     dropped_capture_points: int = 0
     max_health: int = 0               # 最大 HP（HP バーの描き直し用）
-    damage_blocked: int = 0           # 装甲で防いだダメージ（mod v10 の照合用）   # 防衛ポイント（WN8 の DEF 項）
+    damage_blocked: int = 0           # 装甲で防いだダメージ（mod v10 の照合用）
+    damage_assisted_track: int = 0    # 履帯アシスト（WNX のアシスト = 偵察 + 履帯）   # 防衛ポイント（WN8 の DEF 項）
 
     @property
     def hit_rate(self) -> float:
@@ -65,6 +66,15 @@ class BattleInfo:
     @property
     def is_random_battle(self) -> bool:
         return self.battle_type == RANDOM_BATTLE_TYPE
+
+    @property
+    def wnx(self) -> float | None:
+        """この1戦の WNX（Tomato.gg。アシストを含み、偵察役も評価できる）。期待値表に無い車両は None。"""
+        from src.wnx import battle_wnx
+
+        s = self.player_stats
+        return battle_wnx(s.type_comp_descr, s.damage_dealt,
+                          s.damage_assisted_radio + s.damage_assisted_track, s.kills, s.spotted)
 
     @property
     def wn8(self) -> float | None:
@@ -219,6 +229,7 @@ def parse_replay(path: Path) -> BattleInfo:
         damage_blocked=personal_entry.get("damageBlockedByArmor", 0),
         spotted=personal_entry["spotted"],
         damage_assisted_radio=personal_entry["damageAssistedRadio"],
+        damage_assisted_track=personal_entry.get("damageAssistedTrack", 0),
         xp=personal_entry["xp"],
         credits=personal_entry["credits"],
         mark_of_mastery=personal_entry["markOfMastery"],

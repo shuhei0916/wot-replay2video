@@ -236,17 +236,20 @@ def prefilter(cands: Iterable[Candidate], ledger: dict, min_wn8: float) -> list[
 
 # ---- 検証 ----
 
-def verify(info: BattleInfo, target_version: str, min_wn8: float) -> str | None:
-    """採用できるなら None、不採用なら理由を返す。"""
+def verify(info: BattleInfo, target_version: str, min_score: float, metric: str = "wnx") -> str | None:
+    """
+    採用できるなら None、不採用なら理由を返す。metric は "wnx"（既定、2026-12-02〜。自分のリプレイと
+    同じ基準）か "wn8"（以前の基準）。
+    """
     if target_version and info.game_version != target_version:
         return f"version {info.game_version} != {target_version}"
     if not info.is_random_battle:
         return f"battleType {info.battle_type}"
-    wn8 = info.wn8
-    if wn8 is None:
-        return "no WN8 expected values for this vehicle"
-    if wn8 < min_wn8:
-        return f"wn8 {wn8:.0f} < {min_wn8}"
+    score = info.wnx if metric == "wnx" else info.wn8
+    if score is None:
+        return f"no {metric.upper()} expected values for this vehicle"
+    if score < min_score:
+        return f"{metric} {score:.0f} < {min_score:.0f}"
     return None
 
 
@@ -289,7 +292,12 @@ def collect(dry_run: bool = False) -> int:
     """収集を 1 回実行し、採用した本数を返す。"""
     cfg = web_config()
     directory = web_dir()
-    min_wn8 = float(cfg["min_wn8"])
+    # 足切り: 自分のリプレイと同じ「1戦の WNX」（batch.min_wnx、既定はユニカム 2884）。
+    # batch.criteria が legacy のときだけ以前の WN8（web.min_wn8）
+    batch_cfg = load_config().get("batch") or {}
+    from src.wnx import UNICUM_WNX
+    metric = "wnx" if batch_cfg.get("criteria", "wnx") == "wnx" else "wn8"
+    min_wn8 = float(batch_cfg.get("min_wnx", UNICUM_WNX)) if metric == "wnx" else float(cfg["min_wn8"])
     version = target_version()
     if not version:
         print("自分のリプレイからクライアントバージョンを特定できないため収集を中止します")
@@ -297,7 +305,9 @@ def collect(dry_run: bool = False) -> int:
 
     ledger = load_ledger(directory)
     fetcher = _Fetcher(max(1.0, float(cfg["request_interval_sec"])))
-    print(f"Web リプレイ収集: version={version} min_wn8={min_wn8:.0f} → {directory}")
+    # 一覧の値は WN8（の見積もり）しか無いので、事前の足切りは WN8 で甘めに行い、ダウンロード後に WNX で判定する
+    # （WNX と WN8 は同じ色の目盛りにそろえてあるので、同じ値で足切りしてよい）
+    print(f"Web リプレイ収集: version={version} {metric}>={min_wn8:.0f} → {directory}")
 
     cands: list[Candidate] = []
     for name in cfg["sources"]:
@@ -354,13 +364,14 @@ def collect(dry_run: bool = False) -> int:
             tmp.write_bytes(data)
             try:
                 info = parse_replay(tmp)
-                reason = verify(info, version, min_wn8)
+                reason = verify(info, version, min_wn8, metric)
             except Exception as e:  # 壊れたファイル・戦闘結果なし等
                 reason = f"parse error: {type(e).__name__}"
 
         if reason is None and info is not None:
             name = replay_filename(info, c)
-            entry.update(player=info.player_name, region=info.region, wn8=round(info.wn8 or 0))
+            entry.update(player=info.player_name, region=info.region, wn8=round(info.wn8 or 0),
+                         wnx=round(info.wnx or 0))
             if (directory / name).exists() or any(
                 e.get("player") == info.player_name and e.get("battle_time") == info.battle_time.isoformat()
                 for e in ledger.values()
@@ -370,7 +381,7 @@ def collect(dry_run: bool = False) -> int:
                 tmp.replace(directory / name)
                 entry.update(file=name, status="kept", battle_time=info.battle_time.isoformat())
                 kept += 1
-                print(f"  採用 WN8 {info.wn8:.0f}: {name}")
+                print(f"  採用 WNX {info.wnx or 0:.0f}（WN8 {info.wn8 or 0:.0f}）: {name}")
         if reason is not None:
             tmp.unlink(missing_ok=True)
             entry.update(status="rejected", reason=reason)

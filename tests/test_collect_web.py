@@ -84,7 +84,9 @@ class TestVerify:
         info = parse_replay(FIXTURE_REPLAY)  # v2.3.0.0, WN8 約 2315
         assert verify(info, "2.3.0.0", 2000) is None
         assert "version" in verify(info, "2.4.1.0", 2000)
-        assert "wn8" in verify(info, "2.3.0.0", 4000)
+        assert "wnx" in verify(info, "2.3.0.0", 4000)        # 既定は WNX（フィクスチャは約3319）
+        assert verify(info, "2.3.0.0", 3000) is None
+        assert "wn8" in verify(info, "2.3.0.0", 3000, metric="wn8")   # WN8 は約2315
         info.battle_type = 22
         assert "battleType" in verify(info, "2.3.0.0", 2000)
 
