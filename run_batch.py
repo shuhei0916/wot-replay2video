@@ -115,8 +115,32 @@ def _prune_old_replays() -> None:
         print(f"警告: 旧リプレイの整理に失敗しました（バッチは続行）: {e}")
 
 
-if __name__ == "__main__":
-    print(f"ログ: {_start_logging()}")
+def _keep_awake(on: bool) -> None:
+    """
+    処理中はスリープ・画面オフをさせない（Windows の SetThreadExecutionState）。タイマーで起こされた
+    PC は、操作が無いと約2分で再びスリープする（無人スリープ）ため、夜間バッチでは必須。
+    画面も点けておく（WoT と OBS は画面が表示されている状態で動かす）。
+    """
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
+        flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception as e:
+        print(f"警告: スリープ抑止の切り替えに失敗しました: {e}")
+
+
+def _go_to_sleep() -> None:
+    """PC をスリープさせる（休止状態ではなくスリープ。タイマーで次の夜に起こせるように）。"""
+    import subprocess
+    print("PC をスリープします。")
+    subprocess.run(["powershell", "-NoProfile", "-Command",
+                    "Add-Type -AssemblyName System.Windows.Forms; "
+                    "[System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)"],
+                   check=False)
+
+
+def _run(max_count: int | None = None) -> None:
     _prune_old_replays()
     _collect_from_web()
     replays = collect_replays()
@@ -124,5 +148,31 @@ if __name__ == "__main__":
         replays = replays + collect_web_replays(read_replay_version(replays[-1]))
     if not replays:
         print(f"対象リプレイがありません: {replays_dir()}")
-        sys.exit(1)
-    process_replays(replays)
+        return
+    process_replays(replays, max_count=max_count)
+
+
+def _parse_args(argv: list[str]):
+    import argparse
+    ap = argparse.ArgumentParser(description="録画バッチ")
+    ap.add_argument("--max", type=int, default=None, help="この本数を処理したら終える（夜間の自動バッチ用）")
+    ap.add_argument("--sleep-after", action="store_true",
+                    help="終わったら PC をスリープする（タスクスケジューラで起こした夜間バッチ用）")
+    return ap.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = _parse_args(sys.argv[1:])
+    print(f"ログ: {_start_logging()}")
+    if args.sleep_after:
+        _keep_awake(True)
+    try:
+        _run(args.max)
+    finally:
+        if args.sleep_after:
+            # 昼のアップロード（12:00 のタスク）はスリープ中だと次に起きたとき＝録画中に走るので、ここで済ませる
+            import subprocess
+            print("アップロード待ちの Shorts を予約投稿します...")
+            subprocess.run([sys.executable, "-u", "upload_backlog.py"], check=False)
+            _keep_awake(False)
+            _go_to_sleep()

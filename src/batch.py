@@ -126,7 +126,8 @@ def _save_done(done: set[str]) -> None:
     DONE_LOG.write_text(json.dumps(sorted(done), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def process_replays(replay_paths: list[Path], preflight: bool = True) -> None:
+def process_replays(replay_paths: list[Path], preflight: bool = True, max_count: int | None = None) -> None:
+    """max_count があれば、その本数を処理した時点で終える（夜間の自動バッチ用）。"""
     done = _load_done()
     candidates = [p for p in replay_paths if p.name not in done and _has_result(p)]
 
@@ -148,6 +149,9 @@ def process_replays(replay_paths: list[Path], preflight: bool = True) -> None:
 
     print(f"処理対象: {len(targets)} 本")
     for i, replay in enumerate(targets, 1):
+        if max_count is not None and i > max_count:
+            print(f"\n指定の本数（{max_count} 本）を処理したのでバッチを終了します。")
+            break
         if stop_requested():
             STOP_FILE.unlink(missing_ok=True)
             print(f"\n停止要求を検出したため、{i - 1} 本処理した時点でバッチを終了します。")

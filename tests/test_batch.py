@@ -145,3 +145,18 @@ class TestStopRequested:
         f = tmp_path / "STOP_BATCH"
         f.touch()
         assert stop_requested(f) is True
+
+
+def test_process_replays_stops_after_max_count(tmp_path, monkeypatch):
+    # 夜間の自動バッチ: 指定の本数を処理したら終える
+    paths = [tmp_path / f"2026120{i}_0000_x.wotreplay" for i in range(1, 6)]
+    for p in paths:
+        p.write_bytes(b"")
+    monkeypatch.setattr(batch, "DONE_LOG", tmp_path / "processed.json")
+    monkeypatch.setattr(batch, "STOP_FILE", tmp_path / "STOP_BATCH")
+    monkeypatch.setattr(batch, "_has_result", lambda p: True)
+    monkeypatch.setattr(batch, "_select_worthy", lambda ps: ps)
+    seen = []
+    monkeypatch.setattr(batch, "process_replay", lambda p: seen.append(p) or p)
+    batch.process_replays(paths, preflight=False, max_count=2)
+    assert seen == paths[:2]
