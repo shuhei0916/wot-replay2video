@@ -72,3 +72,17 @@ class TestArchive:
         append_archive([{"file": "x.wotreplay"}, {"file": "y.wotreplay"}], a)
         append_archive([{"file": "z.wotreplay"}], a)
         assert archived_files(a) == {"x.wotreplay", "y.wotreplay", "z.wotreplay"}
+
+
+def test_current_version_is_newest_replay_not_client_folder(tmp_path):
+    # 2026-12-02: クライアントは 2.4.2.1 でも、書かれるリプレイは 2.4.2.0 のまま
+    from src.prune_replays import current_replay_version, select_obsolete
+    names = {"20261120_1000_a.wotreplay": "2.4.1.0", "20261201_2000_b.wotreplay": "2.4.2.0",
+             "20261202_1348_c.wotreplay": "2.4.2.0", "temp.wotreplay": ""}
+    for n in names:
+        (tmp_path / n).write_bytes(b"")
+    read = lambda p: names[p.name]
+    cur = current_replay_version(tmp_path, read)
+    assert cur == "2.4.2.0"
+    targets = select_obsolete(sorted(tmp_path.glob("*.wotreplay")), cur, set(), read)
+    assert [p.name for p, _ in targets] == ["20261120_1000_a.wotreplay"]

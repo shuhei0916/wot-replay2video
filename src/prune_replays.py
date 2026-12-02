@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from src.config import OUTPUT_DIR, load_config, replays_dir, wot_client_version
+from src.config import OUTPUT_DIR, load_config, replays_dir
 
 ARCHIVE_PATH = OUTPUT_DIR / "replay_archive.jsonl"
 
@@ -47,6 +47,18 @@ def version_key(version: str) -> tuple[int, ...] | None:
     except (AttributeError, ValueError):
         return None
     return parts or None
+
+
+def current_replay_version(replay_dir: Path, read_version) -> str | None:
+    """
+    クライアントが最後に書いたリプレイ（ファイル名の日付が一番新しく、バージョンが読めるもの）の
+    バージョン。これより古いバージョンのリプレイは再生できない。
+    """
+    for p in sorted((q for q in Path(replay_dir).glob("*.wotreplay") if q.name[:8].isdigit()), reverse=True):
+        v = read_version(p)
+        if version_key(v):
+            return v
+    return None
 
 
 def is_obsolete(replay_version: str, client_version: str) -> bool:
@@ -169,10 +181,12 @@ def prune(dry_run: bool = False) -> int:
     from src.parse_replay import read_replay_version
     from src.upload_youtube import UPLOAD_LOG
 
-    try:
-        client = wot_client_version()
-    except Exception as e:
-        print(f"リプレイ整理: クライアントバージョンが取れないためスキップ（{e}）")
+    # 現行 = クライアントが最後に書いたリプレイのバージョン。クライアントのバージョン（paths.xml）は
+    # 使わない: 2026-12-02、2.4.2.1 への小さな更新の後もリプレイは 2.4.2.0 のまま書かれていて、
+    # 再生できる 2.4.2.0 の136本を誤ってごみ箱へ送った
+    client = current_replay_version(replays_dir(), read_replay_version)
+    if not client:
+        print("リプレイ整理: 現行のリプレイのバージョンが取れないためスキップ")
         return 0
 
     dirs = [d for d in dict.fromkeys([replays_dir(), web_dir()]) if d.exists()]
