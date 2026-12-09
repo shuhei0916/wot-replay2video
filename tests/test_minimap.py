@@ -86,3 +86,20 @@ class TestPlanFirstShotOverlay:
 
     def test_no_shot_in_clips(self):
         assert plan_first_shot_overlay([(10.0, 20.0)], [30.0]) is None
+
+
+class TestTrimUnderHead:
+    def test_keeps_points_ahead_of_tip_elsewhere_on_path(self):
+        # U ターンして戻ってくる軌跡: 先端の向き（-x）の前方にも、行きの途中の点がある。
+        # それらは消さず、末尾の頭の長さ分だけを落とす（2026-12-09 Blesk の直線の不具合）
+        from src.minimap import trim_under_head
+        out = [(float(x), 0.0) for x in range(0, 101, 10)]
+        back = [(float(x), 50.0) for x in range(100, 49, -10)]
+        pts = out + back   # 先端は (50, 50) で -x 向き
+        line = trim_under_head(pts, 25.0)
+        assert line == pts[:-3]          # (70,50) まで残り、(60,50)(50,50) と根元の1点を落とす
+        assert (0.0, 0.0) in line and (40.0, 0.0) in line
+
+    def test_short_path_shorter_than_head(self):
+        from src.minimap import trim_under_head
+        assert trim_under_head([(0.0, 0.0), (5.0, 0.0)], 25.0) == []

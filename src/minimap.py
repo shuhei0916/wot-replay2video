@@ -208,6 +208,24 @@ def smooth_path(pts: list[tuple[float, float, float]], iterations: int = 3) -> l
     return pts
 
 
+def trim_under_head(pts: list[tuple[float, float]], head_len: float) -> list[tuple[float, float]]:
+    """
+    線を矢印の頭の手前で止める: 末尾から道のりで head_len 以内の点だけを落とす。
+
+    以前は先端の向きの前方にある点を軌跡全体から落としていたため、長く走り回った軌跡では
+    途中の点がごっそり消え、残った点を結ぶ直線がマップを横切った（2026-12-09、Vz. 64 Blesk）。
+    """
+    import math
+    acc = 0.0
+    k = len(pts) - 1
+    while k > 0:
+        acc += math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1])
+        if acc >= head_len:
+            break
+        k -= 1
+    return list(pts[:k])
+
+
 def render_trail_frames(trail: list[tuple[float, float, float]], bounds: tuple[float, float, float, float],
                         minimap_src: dict, map_width: int, src_start: float, speed: float,
                         out_duration: float, out_dir: Path, fps: int = TRAIL_FPS) -> str | None:
@@ -261,7 +279,7 @@ def render_trail_frames(trail: list[tuple[float, float, float]], bounds: tuple[f
             ux, uy = dx / norm, dy / norm
             base = (tip[0] - ux * TRAIL_HEAD_LEN, tip[1] - uy * TRAIL_HEAD_LEN)
             # 線は矢印の根元まで（頭の下に線が透けないように）
-            line = [p for p in pts if (p[0] - tip[0]) * ux + (p[1] - tip[1]) * uy < -TRAIL_HEAD_LEN] + [base]
+            line = trim_under_head(pts, TRAIL_HEAD_LEN) + [base]
             if len(line) >= 2:
                 cv2.polylines(mask, [np.array([(int(x * 16), int(y * 16)) for x, y in line], np.int32)],
                               False, 255, TRAIL_WIDTH, cv2.LINE_AA, sh)
