@@ -2,7 +2,7 @@
 # WoT の組み込み Python は 2.7。py2.7 でコンパイルした .pyc を
 # res_mods/<version>/scripts/client/ に配置する（ソース .py は無視される）。
 """
-mod_shot_logger v11 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
+mod_shot_logger v12 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
 
 設計:
 - 各イベントに壁時計時刻 (epoch) を記録する。録画開始時刻(パイプライン側が
@@ -43,7 +43,9 @@ mod_shot_logger v11 - リプレイ再生中の射撃・被弾・与ダメージ�
   溜まり、毎秒ファイル全体を書き直すので、続けて遊ぶとカクつきの原因になりえた。
   BattleReplay.g_replayCtrl.isPlaying が真のときだけ記録し、普段のプレイでは何もしない。
   あわせて2試合目が始まったら記録をリセットする
-- バージョン違いの確認を自動で受け入れる（v11、2026-12-02）: クライアントの小さな更新（2.4.2.0 → 2.4.2.1）
+- XVM に横取りされた受け入れを取り戻す（v12、2026-12-10）: XVM 14.0.0.0020 が clientVersionDiffersCallback を
+  差し替え、確認の状態遷移からロビー作成のエラーで止まるため、起動後5分間は0.5秒ごとにこの mod の受け入れに戻す。
+- バージョン違いの確認を自動で受け入れる（v11、2026-12-02）:クライアントの小さな更新（2.4.2.0 → 2.4.2.1）
   の後、それ以前に記録したリプレイを再生すると「バージョンが違う」確認ダイアログが出て、無人の録画が
   止まる（手で「無視」すれば再生できる）。BattleReplay.onClientVersionDiffers は、スクリプトの
   モーダルウィンドウが無効なときは acceptVersionDiffering() で自動的に受け入れる作りなので、
@@ -140,7 +142,7 @@ def _record(kind, **extra):
 import BigWorld  # noqa: E402
 
 _write()  # ロード確認用の初期書き出し
-BigWorld.logInfo(MOD_NAME, 'v11 loaded. output -> ' + OUTPUT_PATH, None)
+BigWorld.logInfo(MOD_NAME, 'v12 loaded. output -> ' + OUTPUT_PATH, None)
 
 
 # --------------------------------------------------------------------------
@@ -486,6 +488,51 @@ def _hook_version_differs():
 _hook_version_differs()
 
 
+# v12（2026-12-10）: XVM 14.0.0.0020（xvm_main/handlers.py）が、この mod の後で
+# clientVersionDiffersCallback を自分の関数に差し替える。XVM 側は確認の状態遷移を出してロビーを
+# 作ろうとし、ウィンドウ設定の読み込みエラー（SafeUnpickler）で止まってリプレイが始まらない。
+# 起動からしばらく、コールバックをこの mod の受け入れに戻し続ける（バージョン違いは開始直後に呼ばれる）。
+GUARD_INTERVAL_SEC = 0.5
+GUARD_DURATION_SEC = 300.0
+_guard_state = {'elapsed': 0.0, 'reclaimed': False}
+
+
+def _accept_version_differs(*args, **kwargs):
+    import BattleReplay as _BR
+    BigWorld.logInfo(MOD_NAME, 'replay client version differs: accepted automatically', None)
+    try:
+        _record('replay_version_differs')
+    except Exception:
+        pass
+    return _BR.g_replayCtrl.acceptVersionDiffering()
+
+
+def _guard_version_callback():
+    try:
+        import BattleReplay as _BR
+        rc = getattr(_BR, 'g_replayCtrl', None)
+        ctrl = getattr(rc, '_BattleReplay__replayCtrl', None) if rc is not None else None
+        if ctrl is not None:
+            try:
+                current = ctrl.clientVersionDiffersCallback
+            except Exception:
+                current = None
+            if current is not _accept_version_differs:
+                ctrl.clientVersionDiffersCallback = _accept_version_differs
+                if not _guard_state['reclaimed']:
+                    _guard_state['reclaimed'] = True
+                    BigWorld.logInfo(MOD_NAME, 'clientVersionDiffersCallback reclaimed (was %r)' % (current,), None)
+    except Exception as ex:
+        BigWorld.logWarning(MOD_NAME, 'version callback guard failed: ' + str(ex), None)
+        return
+    _guard_state['elapsed'] += GUARD_INTERVAL_SEC
+    if _guard_state['elapsed'] < GUARD_DURATION_SEC:
+        BigWorld.callback(GUARD_INTERVAL_SEC, _guard_version_callback)
+
+
+BigWorld.callback(GUARD_INTERVAL_SEC, _guard_version_callback)
+
+
 # --------------------------------------------------------------------------
 # 自車位置のサンプリング（v5）: 戦闘中（playerVehicleID がある間）だけ
 # 1秒ごとに x, z を記録する。動画側で「クリップ間の長距離移動」を判定し、
@@ -758,4 +805,4 @@ def _tick():
 
 
 BigWorld.callback(1.0, _tick)
-BigWorld.logInfo(MOD_NAME, 'v11 auto-shoot / camera watcher started', None)
+BigWorld.logInfo(MOD_NAME, 'v12 auto-shoot / camera watcher started', None)
