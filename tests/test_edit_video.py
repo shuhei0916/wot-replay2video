@@ -202,6 +202,13 @@ class TestMinimapOverlay:
         assert "overlay=103:300[bg1]" in graph
         assert "[bg1][map]overlay=190:1000" in graph
 
+    def test_minimap_with_opening_trail(self):
+        # 初動の矢印（入力 1 番）は表示開始に合わせて地図に重ね、地図と一緒にフェードする
+        _, graph = build_filter_args(1920, 1080, None, {**MINIMAP, "trail": "x/%04d.png"})
+        assert "[1:v]format=rgba,setpts=PTS-STARTPTS+1.5/TB[tr]" in graph
+        assert "[mm0][tr]overlay=0:0:eof_action=repeat,fade=t=in:st=1.5" in graph
+        assert "overlay=190:1000:enable='between(t,1.5,4.5)'" in graph
+
 
 class TestTravelFilter:
     def test_speed_and_label(self):

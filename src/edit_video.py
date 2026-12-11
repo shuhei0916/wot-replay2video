@@ -231,12 +231,21 @@ def build_filter_args(
         dst_w = d["w"]
         dst_h = round(s["h"] * dst_w / s["w"])
         dst_x = (SHORTS_WIDTH - dst_w) // 2
-        parts.append(
-            f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
-            f"scale={dst_w}:{dst_h}:flags=lanczos,format=rgba,"
-            f"fade=t=in:st={a}:d={fade}:alpha=1,"
-            f"fade=t=out:st={max(a, b - fade)}:d={fade}:alpha=1[map]"
-        )
+        fades = (f"fade=t=in:st={a}:d={fade}:alpha=1,"
+                 f"fade=t=out:st={max(a, b - fade)}:d={fade}:alpha=1")
+        if minimap.get("trail"):
+            # 初動の矢印（透過 PNG 連番、入力 1 番）を地図に重ねてから、まとめてフェードする
+            parts.append(
+                f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
+                f"scale={dst_w}:{dst_h}:flags=lanczos,format=rgba[mm0]"
+            )
+            parts.append(f"[1:v]format=rgba,setpts=PTS-STARTPTS+{a}/TB[tr]")
+            parts.append(f"[mm0][tr]overlay=0:0:eof_action=repeat,{fades}[map]")
+        else:
+            parts.append(
+                f"[mm]crop={s['w']}:{s['h']}:{s['x']}:{s['y']},"
+                f"scale={dst_w}:{dst_h}:flags=lanczos,format=rgba,{fades}[map]"
+            )
         parts.append(
             f"[{cur}][map]overlay={dst_x}:{d['y']}:enable='between(t,{a},{b})'[bg2]"
         )
@@ -400,12 +409,16 @@ def clip_and_crop(
     ffmpeg = _find_ffmpeg()
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    from src.minimap import TRAIL_FPS
+    trail_inputs = (["-framerate", str(TRAIL_FPS), "-i", minimap["trail"]]
+                    if minimap and minimap.get("trail") else [])
 
     subprocess.run(
         [
             ffmpeg,
             "-ss", str(max(0, start)),
             "-i", str(video_path),
+            *trail_inputs,
             "-t", str(duration),
             *build_filter_args(src_width, src_height, hp_overlay, minimap, hp_bar, extra_vf),
             *VIDEO_ARGS,
@@ -583,6 +596,7 @@ def make_shorts(
     if map_id and tr_cfg.get("trail", True):
         from src.wot_assets import map_bounds as _map_bounds
         map_bounds = _map_bounds(map_id)
+    fs_cfg = {}
     if mm_cfg is not None:
         fs_cfg = mm_cfg.get("first_shot") or {}
         if fs_cfg.get("enabled", True):
@@ -604,6 +618,21 @@ def make_shorts(
                 "src": mm_cfg["src"], "dst": mm_cfg["first_shot"]["dst"],
                 "start": first_shot[1], "end": first_shot[2],
             }
+            if map_bounds is not None and positions and fs_cfg.get("trail", True):
+                # 初動の矢印: 出撃地点から初弾の位置まで。表示の最初の grow 秒で伸びきる（2026-12-11〜）
+                from src.minimap import render_trail_frames
+                shot_t = min((e.timestamp for e in events if e.event_type.startswith("shot")
+                              and scene.start <= e.timestamp <= scene.end), default=start + first_shot[1])
+                path = [p for p in positions if p[0] <= shot_t]
+                show = first_shot[2] - first_shot[1]
+                grow = min(float(fs_cfg.get("trail_grow_sec", 1.5)), show)
+                if len(path) >= 2 and path[-1][0] > path[0][0]:
+                    speed = (path[-1][0] - path[0][0]) / max(grow, 0.1)
+                    pattern = render_trail_frames(
+                        path, map_bounds, mm_cfg["src"], int(mm_cfg["first_shot"]["dst"]["w"]),
+                        path[0][0], speed, show, clips_dir / f"clip_{i:03d}_first_trail")
+                    if pattern:
+                        minimap["trail"] = pattern
         hp_bar = None
         if hp_overlay is not None and hp_timeline is not None:
             from src.hp_bar import build_hp_bar_filters

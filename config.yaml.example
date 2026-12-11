@@ -79,6 +79,8 @@ shorts:
     first_shot:              # 最初に映る射撃の直後、ミニマップを数秒重ねる
       enabled: true
       duration_sec: 3.0
+      trail: true            # 出撃地点から初弾の位置までの初動の矢印（2026-12-11〜。位置の記録と map_id が必要）
+      trail_grow_sec: 1.5    # 矢印が伸びきるまでの秒数（その後は全体を表示）
       dst: { w: 640, y: 940 }                # 出力1080x1920での幅と上端Y（中央寄せ）
     travel:                  # クリップ間の長距離移動を早送り＋ミニマップ大写しでつなぐ（mod v5 の位置記録が必要）
       enabled: true
