@@ -34,7 +34,7 @@ web:                         # Web 上の公開リプレイを収集して動画
   max_downloads_per_run: 5   # 1 回の収集で採用する最大本数
   max_pages: 3               # 各サイトの新着一覧を何ページ見るか
   request_interval_sec: 5    # リクエスト間隔（サーバーに負担をかけないこと）
-  own_per_web: 2             # 録画・投稿の順番: 自分のプレイ N 本につき Web 由来 1 本
+  own_per_web: 1             # 録画・投稿の順番: 自分のプレイ N 本につき Web 由来 1 本（2026-12-11〜 1:1。同じ戦車が続くのを減らす）
 
 preflight:
   min_free_gb: 50            # output/ のドライブの空き容量がこれ未満ならバッチを開始しない
