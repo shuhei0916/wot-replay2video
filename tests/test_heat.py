@@ -215,6 +215,17 @@ class TestOpenWithDamagingShot:
         segs = [(7.5, 14.0), (27.5, 34.0), (47.5, 60.0), (77.5, 83.0)]
         assert open_with_damaging_shot(c, segs) == [(27.5, 34.0), (51.0, 60.0), (77.5, 83.0)]
 
+    def test_long_wait_after_miss_is_cut_to_lead(self):
+        # 非貫通の後、有効打まで装填待ちで約11秒ある: 有効打の 2.5 秒前から始める
+        from src.heat import LEAD_SEC, open_with_damaging_shot
+        c = self._curve([
+            {"t": 106.7, "type": "shot"}, {"t": 107.0, "type": "hit_dealt", "damage_factor": 0},
+            {"t": 117.5, "type": "shot"}, {"t": 117.8, "type": "hit_dealt", "damage_factor": 50},
+            {"t": 117.8, "type": "damage_dealt", "damage": 400, "killed": False},
+        ], dur=150.0)
+        (a, b), = open_with_damaging_shot(c, [(104.2, 121.0)])
+        assert (a, b) == (round(117.5 - LEAD_SEC, 2), 121.0)
+
     def test_no_damaging_shot_keeps_segments(self):
         from src.heat import open_with_damaging_shot
         c = self._curve([{"t": 10, "type": "shot"}, {"t": 10.5, "type": "hit_dealt", "damage_factor": 0}])

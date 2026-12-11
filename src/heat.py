@@ -439,7 +439,9 @@ def open_with_damaging_shot(curve: HeatCurve, segs: list[tuple[float, float]]) -
                 out.append((a, b))
         elif a <= first:
             if before:
-                a = round(min(max(before) + MISS_CUT_AFTER_SEC, first - 0.5), 2)
+                # 外れの後から、ただし有効打の LEAD_SEC 前より前は切る（装填待ちの何も起きない時間を
+                # 見せない。2026-12-11: T29 / Lakeville で非貫通 → 有効打の間の約10秒が冒頭に残った）
+                a = round(min(max(max(before) + MISS_CUT_AFTER_SEC, first - LEAD_SEC), first - 0.5), 2)
             out.append((a, b))
         else:
             out.append((a, b))
