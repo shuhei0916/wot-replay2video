@@ -44,6 +44,27 @@ def meets_criteria(
     )
 
 
+# 録画順: 直近この本数と同じ戦車は後ろに回す（同じ戦車が続くと視聴者が飽きる。2026-12-16〜）
+DEFAULT_SAME_VEHICLE_GAP = 5
+
+
+def order_by_score(items: list[tuple[float, str, Path]], gap: int = DEFAULT_SAME_VEHICLE_GAP) -> list[Path]:
+    """
+    (スコア, 戦車, パス) をスコアの高い順に並べる。ただし直近 gap 本と同じ戦車は後ろに回し、
+    次に高いほかの戦車を先にする。ほかの戦車が残っていなければ、そのまま高い順に続ける。
+    """
+    rest = sorted(items, key=lambda x: -x[0])
+    out: list[Path] = []
+    recent: list[str] = []
+    while rest:
+        pick = next((i for i, (_, v, _) in enumerate(rest) if v not in recent), 0)
+        _, vehicle, path = rest.pop(pick)
+        out.append(path)
+        if gap > 0:
+            recent = (recent + [vehicle])[-gap:]
+    return out
+
+
 def _select_worthy(
     paths: list[Path],
     min_kills: int | None = None,
@@ -78,6 +99,7 @@ def _select_worthy(
 
     kept = []
     web_kept: list[tuple[float, Path]] = []
+    scored: list[tuple[float, str, Path]] = []   # criteria: wnx のとき、自分も Web 由来もここにまとめる
     for p in paths:
         try:
             info = parse_replay(p)
@@ -90,13 +112,12 @@ def _select_worthy(
         stats = info.player_stats
         if use_wnx:
             # 自分のリプレイも Web 由来も同じ基準: その1戦の WNX がユニカム（2884）以上（2026-12-02〜）
+            # 録画順は自分・Web 由来の区別なく WNX の高い順（直近と同じ戦車は後ろへ。2026-12-16〜）
             wnx = info.wnx or 0
             if wnx < min_wnx:
                 print(f"  除外（WNX {wnx:.0f} < {min_wnx:.0f}）: {p.name}")
-            elif is_web_replay(p):
-                web_kept.append((wnx, p))   # Web 由来は WNX の高い順に録画する
             else:
-                kept.append(p)
+                scored.append((wnx, info.player_vehicle, p))
             continue
         if is_web_replay(p):
             # Web 由来は WN8 だけで判定し、高い順に録画する
@@ -113,6 +134,8 @@ def _select_worthy(
                 f"  除外（{stats.kills}kill / {stats.damage_dealt}dmg / "
                 f"M章{stats.mark_of_mastery}）: {p.name}"
             )
+    if use_wnx:
+        return order_by_score(scored, int(cfg.get("same_vehicle_gap", DEFAULT_SAME_VEHICLE_GAP)))
     web_sorted = [p for _, p in sorted(web_kept, key=lambda x: -x[0])]
     return interleave(kept, web_sorted, int(web_cfg["own_per_web"]))
 

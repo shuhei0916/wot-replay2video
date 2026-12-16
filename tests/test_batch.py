@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 
 import src.batch as batch
-from src.batch import _has_result, _select_worthy, meets_criteria
+from src.batch import _has_result, _select_worthy, meets_criteria, order_by_score
 from src.parse_replay import BattleInfo, PlayerStats
 
 FIXTURE_REPLAY = Path(__file__).parent / "fixtures" / \
@@ -189,6 +189,28 @@ class TestSelectWorthyWnx:
         shutil.copy(FIXTURE_REPLAY, own)
         shutil.copy(FIXTURE_REPLAY, web)
         assert _select_worthy([own, web]) == []
+
+
+class TestOrderByScore:
+    """録画順: WNX の高い順。ただし直近 gap 本と同じ戦車は後ろに回す（2026-12-16〜）。"""
+
+    def test_highest_first(self):
+        items = [(3000, "a", "p1"), (9000, "b", "p2"), (5000, "c", "p3")]
+        assert order_by_score(items) == ["p2", "p3", "p1"]
+
+    def test_same_vehicle_pushed_back(self):
+        items = [(9000, "chigo", "c1"), (8000, "chigo", "c2"), (7000, "chigo", "c3"),
+                 (6000, "is4", "i1"), (5000, "t150", "t1")]
+        assert order_by_score(items, gap=2) == ["c1", "i1", "t1", "c2", "c3"]
+
+    def test_vehicle_allowed_again_after_gap(self):
+        items = [(9, "a", "a1"), (8, "a", "a2"), (7, "b", "b1"), (6, "c", "c1")]
+        assert order_by_score(items, gap=2) == ["a1", "b1", "c1", "a2"]
+        assert order_by_score(items, gap=1) == ["a1", "b1", "a2", "c1"]
+
+    def test_gap_zero_is_plain_score_order(self):
+        items = [(9, "a", "a1"), (8, "a", "a2"), (7, "b", "b1")]
+        assert order_by_score(items, gap=0) == ["a1", "a2", "b1"]
 
 
 def test_battle_wnx_formula():
