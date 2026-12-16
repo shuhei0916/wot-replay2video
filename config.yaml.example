@@ -19,6 +19,8 @@ batch:
   criteria: wnx              # wnx: 自分も Web 由来も、その1戦の WNX（Tomato.gg。アシストを含み偵察役も評価できる）が
                              # min_wnx 以上（2026-12-02〜）/ legacy: 下の撃破・与ダメ・勲章（Web は web.min_wn8）
   min_wnx: 2884              # Tomato.gg の色でユニカム（紫）の始まり。WN8 の 3015 に当たる（上位0.46%）
+                             # 録画順は自分・Web 由来の区別なく WNX の高い順（2026-12-16〜）
+  same_vehicle_gap: 5        # ただし直近この本数と同じ戦車は後ろに回す（同じ戦車が続かないように）
   min_kills: 2               # criteria: legacy のとき、以下のいずれかを満たせば録画する（OR 条件）
   min_damage: 1500
   min_mastery: 3             # 3 = 1級, 4 = M章
@@ -34,7 +36,7 @@ web:                         # Web 上の公開リプレイを収集して動画
   max_downloads_per_run: 5   # 1 回の収集で採用する最大本数
   max_pages: 3               # 各サイトの新着一覧を何ページ見るか
   request_interval_sec: 5    # リクエスト間隔（サーバーに負担をかけないこと）
-  own_per_web: 1             # 録画・投稿の順番: 自分のプレイ N 本につき Web 由来 1 本（2026-12-11〜 1:1。同じ戦車が続くのを減らす）
+  own_per_web: 1             # criteria: legacy のときの録画順と、upload_backlog の投稿順: 自分のプレイ N 本につき Web 由来 1 本（2026-12-11〜 1:1。同じ戦車が続くのを減らす）
 
 preflight:
   min_free_gb: 50            # output/ のドライブの空き容量がこれ未満ならバッチを開始しない
