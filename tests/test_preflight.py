@@ -56,3 +56,26 @@ class TestModDeployReason:
     def test_source_newer(self, tmp_path):
         mods, dest = self._setup(tmp_path, pyc_newer=False)
         assert "新しい" in preflight.mod_deploy_reason(dest, mods)
+
+
+class _FakeClient:
+    def __init__(self, fails):
+        self.fails = fails
+        self.calls = 0
+
+    def send(self, *_):
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise Exception("Request GetSpecialInputs returned code 207. With message: OBS is not ready")
+
+
+class TestWaitUntilReady:
+    def test_waits_through_not_ready(self, monkeypatch):
+        monkeypatch.setattr(preflight.time, "sleep", lambda _: None)
+        c = _FakeClient(fails=3)
+        assert preflight.wait_until_ready(c, deadline=float("inf")) is True
+        assert c.calls == 4
+
+    def test_gives_up_at_deadline(self, monkeypatch):
+        monkeypatch.setattr(preflight.time, "sleep", lambda _: None)
+        assert preflight.wait_until_ready(_FakeClient(fails=99), deadline=0) is False

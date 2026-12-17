@@ -76,14 +76,32 @@ def ensure_obs_running():
         cwd=str(OBS_EXE.parent),
     )
 
-    deadline = time.time() + 60
+    deadline = time.time() + 120
     while time.time() < deadline:
         time.sleep(3)
         client = obs_connect(timeout=3, required=False)
         if client is not None:
             print("OBS WebSocket に接続しました")
-            return client
+            if wait_until_ready(client, deadline):
+                return client
+            raise RuntimeError("OBS を起動しましたが、準備が整いません（NotReady のまま）")
     raise RuntimeError("OBS を起動しましたが WebSocket に接続できません")
+
+
+def wait_until_ready(client, deadline: float, interval: float = 2.0) -> bool:
+    """
+    起動直後の OBS は WebSocket につながっても、シーンを読み込み終えるまで
+    要求に code 207（NotReady）を返す。読み込みが終わるまで待つ。
+    （2026-12-17: 自動起動した昼バッチが、起動直後の 207 でプリフライトに落ちた）
+    """
+    while True:
+        try:
+            client.send("GetSpecialInputs", {})
+            return True
+        except Exception as e:
+            if "207" not in str(e) or time.time() >= deadline:
+                return "207" not in str(e)
+        time.sleep(interval)
 
 
 def check_audio_settings(client) -> list[str]:
