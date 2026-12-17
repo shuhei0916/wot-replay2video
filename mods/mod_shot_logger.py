@@ -2,7 +2,7 @@
 # WoT の組み込み Python は 2.7。py2.7 でコンパイルした .pyc を
 # res_mods/<version>/scripts/client/ に配置する（ソース .py は無視される）。
 """
-mod_shot_logger v12 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
+mod_shot_logger v13 - リプレイ再生中の射撃・被弾・与ダメージ・戦況・戦果を shot_events.json に記録する。
 
 設計:
 - 各イベントに壁時計時刻 (epoch) を記録する。録画開始時刻(パイプライン側が
@@ -43,6 +43,11 @@ mod_shot_logger v12 - リプレイ再生中の射撃・被弾・与ダメージ�
   溜まり、毎秒ファイル全体を書き直すので、続けて遊ぶとカクつきの原因になりえた。
   BattleReplay.g_replayCtrl.isPlaying が真のときだけ記録し、普段のプレイでは何もしない。
   あわせて2試合目が始まったら記録をリセットする
+- 書き出しをまとめる（v13、2026-12-17）: 以前はイベント1件・位置1回ごとに、ファイル全体
+  （終盤は 250KB・数千要素）をゲームのメインスレッドで書き直していた。py2.7 の json.dump は
+  純 Python のエンコーダを通るため1回数十ミリ秒かかり、射撃・撃破の瞬間（数件のイベントが
+  続けて出る）にフレームが落ちていた。今は変更を印だけ付け、1秒ごとの位置記録のときに
+  まとめて書く（C のエンコーダが使われる json.dumps で）。試合結果と自車の撃破は即時に書く
 - XVM に横取りされた受け入れを取り戻す（v12、2026-12-10）: XVM 14.0.0.0020 が clientVersionDiffersCallback を
   差し替え、確認の状態遷移からロビー作成のエラーで止まるため、起動後5分間は0.5秒ごとにこの mod の受け入れに戻す。
 - バージョン違いの確認を自動で受け入れる（v11、2026-12-02）:クライアントの小さな更新（2.4.2.0 → 2.4.2.1）
@@ -94,16 +99,29 @@ POSITION_INTERVAL_SEC = 1.0
 AUTO_SHOT_INTERVAL_SEC = 2.0  # 連射中に shot を刻む間隔（ハイライト候補の密度）
 
 
+_dirty = [False]   # 書き出していない変更がある（v13: 1秒ごとにまとめて書く）
+# すぐ書くイベント: 試合結果（直後に WoT が終了される）と自車の撃破（録画の早期打ち切りに使う）
+_WRITE_NOW = ('battle_summary', 'death')
+
+
 def _write():
+    _dirty[0] = False
     try:
+        # json.dump は py2.7 だと純 Python のエンコーダを通って遅い。dumps は C 実装を使う
+        text = json.dumps({'arena_start_epoch': _arena_start_epoch,
+                           'events': _events,
+                           'positions': _positions,
+                           'others': _others})
         f = open(OUTPUT_PATH, 'w')
-        json.dump({'arena_start_epoch': _arena_start_epoch,
-                   'events': _events,
-                   'positions': _positions,
-                   'others': _others}, f)
+        f.write(text)
         f.close()
     except Exception:
         pass
+
+
+def _flush():
+    if _dirty[0]:
+        _write()
 
 
 def _replay_playing():
@@ -136,13 +154,16 @@ def _record(kind, **extra):
     ev = {'epoch': round(time.time(), 3), 'type': kind}
     ev.update(extra)
     _events.append(ev)
-    _write()
+    if kind in _WRITE_NOW:
+        _write()
+    else:
+        _dirty[0] = True
 
 
 import BigWorld  # noqa: E402
 
 _write()  # ロード確認用の初期書き出し
-BigWorld.logInfo(MOD_NAME, 'v12 loaded. output -> ' + OUTPUT_PATH, None)
+BigWorld.logInfo(MOD_NAME, 'v13 loaded. output -> ' + OUTPUT_PATH, None)
 
 
 # --------------------------------------------------------------------------
@@ -557,9 +578,10 @@ def _sample_position():
         pos = _own_position() if _replay_playing() else None
         if pos is not None:
             _positions.append([round(time.time(), 3), pos[0], pos[1]])
-            _write()
+            _dirty[0] = True
     except Exception:
         pass  # ロビー・ロード中などは取れなくて当然なので黙って次へ
+    _flush()
     BigWorld.callback(POSITION_INTERVAL_SEC, _sample_position)
 
 
@@ -805,4 +827,4 @@ def _tick():
 
 
 BigWorld.callback(1.0, _tick)
-BigWorld.logInfo(MOD_NAME, 'v12 auto-shoot / camera watcher started', None)
+BigWorld.logInfo(MOD_NAME, 'v13 auto-shoot / camera watcher started', None)
