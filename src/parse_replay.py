@@ -119,6 +119,16 @@ def read_replay_version(path: Path) -> str:
 
 def _vehicle_display_name(vehicle_tag: str) -> str:
     """
+    タイトル用の車両名。戦闘画面の略称（'italy-It23_CC_3' → 'Minotauro'）を使い、
+    略称が無ければ公式名（2026-12-19〜。正式名は長すぎるため）。
+    """
+    from src.vehicle_names import short_vehicle_name
+
+    return short_vehicle_name(vehicle_tag) or vehicle_full_name(vehicle_tag)
+
+
+def vehicle_full_name(vehicle_tag: str) -> str:
+    """
     'japan-J28_O_I_100' → 'O-Ni' のように公式表示名を返す。
 
     まず src/data/vehicle_names.json（クライアントの .mo から抽出した公式名）を
@@ -177,7 +187,7 @@ def generate_title(info: "BattleInfo", lang: str = "ja") -> str:
     区切りは " | "（カンマだと数字の桁区切りと紛れるため。2026-11-13）。
     LLM は使わないシンプルな固定テンプレート（LLM 版は 2026-11-24 に比較して見送り）。
     100 文字を超える場合は末尾の勲章から省く（fit_title）。
-    車両名はクライアント収録の公式名（英字）なので言語共通。
+    車両名はクライアント収録の略称（英字。無ければ公式名）なので言語共通。
     """
     from src.achievements import notable_medals
 

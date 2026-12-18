@@ -16,9 +16,12 @@ DATA_PATH = Path(__file__).parent / "data" / "vehicle_names.json"
 
 
 @lru_cache(maxsize=1)
+def _data() -> dict:
+    return json.loads(DATA_PATH.read_text(encoding="utf-8"))
+
+
 def _load() -> dict[str, str]:
-    data = json.loads(DATA_PATH.read_text(encoding="utf-8"))
-    return data["vehicles"]
+    return _data()["vehicles"]
 
 
 def official_vehicle_name(vehicle_tag: str) -> str | None:
@@ -27,3 +30,27 @@ def official_vehicle_name(vehicle_tag: str) -> str | None:
     対応表に無ければ None（呼び出し側は文字列加工にフォールバックする）。
     """
     return _load().get(vehicle_tag)
+
+
+def short_vehicle_name(vehicle_tag: str) -> str | None:
+    """
+    戦闘画面で使う略称（例: 'italy-It23_CC_3' → 'Minotauro'）。無ければ None。
+    タイトルは略称が基本（正式名は長すぎる。2026-12-19 ユーザー判断）。
+    """
+    short = _data().get("short", {}).get(vehicle_tag)
+    if short is None or short in _ambiguous_shorts():
+        return None
+    return short
+
+
+@lru_cache(maxsize=1)
+def _ambiguous_shorts() -> frozenset[str]:
+    """
+    別の戦車（正式名が違う）と同じになる略称。これらは略称を使わない
+    （例: Type 97 Chi-Ha と Type 2597 Chi-Ha がどちらも 'Chi-Ha'、T1 Cunningham と T1 Heavy が 'T1'）。
+    """
+    vehicles = _load()
+    fulls: dict[str, set[str]] = {}
+    for tag, short in _data().get("short", {}).items():
+        fulls.setdefault(short, set()).add(vehicles.get(tag, tag))
+    return frozenset(s for s, names in fulls.items() if len(names) > 1)

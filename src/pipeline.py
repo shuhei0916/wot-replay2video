@@ -433,16 +433,29 @@ def build_titles(replay_path: Path) -> dict[str, str]:
 
 
 def build_description(replay_path: Path) -> str | None:
-    """Web 由来リプレイなら概要欄（プレイヤー名と出典）を返す。自分のリプレイは None。"""
+    """
+    概要欄。タイトルの車両名が略称のときは正式名を1行目に入れる（正式名でも検索で見つかるように。
+    2026-12-19〜）。Web 由来はプレイヤー名と出典も入れる。どちらも無ければ None。
+    """
     from src.collect_web import build_description as web_description, origin_for
+    from src.parse_replay import _vehicle_display_name, vehicle_full_name
 
-    origin = origin_for(replay_path.name)
-    if origin is None:
-        return None
+    lines: list[str] = []
+    info = None
     try:
-        return web_description(parse_replay(replay_path), origin)
+        info = parse_replay(replay_path)
+        full = vehicle_full_name(info.player_vehicle)
+        if full != _vehicle_display_name(info.player_vehicle):
+            lines.append(full)
     except Exception:
-        return f"Replay: {origin.get('page_url', '')}"
+        pass
+    origin = origin_for(replay_path.name)
+    if origin is not None:
+        try:
+            lines.append(web_description(info if info is not None else parse_replay(replay_path), origin))
+        except Exception:
+            lines.append(f"Replay: {origin.get('page_url', '')}")
+    return "\n".join(lines) or None
 
 
 def upload_shorts(

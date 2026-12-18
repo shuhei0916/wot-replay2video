@@ -62,10 +62,14 @@ def _load_catalog(wot: Path, mo_filename: str) -> dict[str, str]:
     return {k: v for k, v in catalog.items() if isinstance(k, str) and v}
 
 
-def extract_vehicle_names(wot: Path) -> dict[str, str]:
-    """{'<nation>-<tag>': '公式表示名'} の辞書を返す。"""
+def extract_vehicle_names(wot: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """
+    ({'<nation>-<tag>': '公式表示名'}, {'<nation>-<tag>': '略称'}) を返す。
+    略称は戦闘画面で使う '<tag>_short'（例: Controcarro 3 Minotauro → Minotauro。2026-12-19〜）。
+    """
     pkg_path = wot / "res" / "packages" / "scripts.pkg"
     result: dict[str, str] = {}
+    short: dict[str, str] = {}
     with zipfile.ZipFile(pkg_path) as pkg:
         for nation in NATIONS:
             catalog = _load_catalog(wot, NATION_MO_FILE[nation])
@@ -73,16 +77,19 @@ def extract_vehicle_names(wot: Path) -> dict[str, str]:
                 name = catalog.get(tag)
                 if name:
                     result[f"{nation}-{tag}"] = name
-    return result
+                    s = catalog.get(tag + "_short")
+                    if s:
+                        short[f"{nation}-{tag}"] = s
+    return result, short
 
 
 def main() -> None:
     wot = wot_dir()
-    vehicles = extract_vehicle_names(wot)
+    vehicles, short = extract_vehicle_names(wot)
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(
-        json.dumps({"vehicles": vehicles}, ensure_ascii=False, indent=1, sort_keys=True),
+        json.dumps({"vehicles": vehicles, "short": short}, ensure_ascii=False, indent=1, sort_keys=True),
         encoding="utf-8",
     )
     print(f"{len(vehicles)} 件を書き出しました → {OUT_PATH}")
