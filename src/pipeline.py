@@ -435,9 +435,9 @@ def build_titles(replay_path: Path) -> dict[str, str]:
 def build_description(replay_path: Path) -> str | None:
     """
     概要欄。タイトルの車両名が略称のときは正式名を1行目に入れる（正式名でも検索で見つかるように。
-    2026-12-19〜）。Web 由来はプレイヤー名と出典も入れる。どちらも無ければ None。
+    2026-12-19〜）。Web 由来はプレイヤー名も入れる。どちらも無ければ None。
     """
-    from src.collect_web import build_description as web_description, origin_for, source_name
+    from src.collect_web import build_description as web_description, origin_for
     from src.parse_replay import _vehicle_display_name, vehicle_full_name
 
     lines: list[str] = []
@@ -452,9 +452,9 @@ def build_description(replay_path: Path) -> str | None:
     origin = origin_for(replay_path.name)
     if origin is not None:
         try:
-            lines.append(web_description(info if info is not None else parse_replay(replay_path), origin))
+            lines.append(web_description(info if info is not None else parse_replay(replay_path)))
         except Exception:
-            lines.append(f"Replay: {source_name(origin)}")
+            lines.append(f"Player: {origin.get('player', '')} ({origin.get('region', '')})")
     return "\n".join(lines) or None
 
 
@@ -567,7 +567,7 @@ def process_replay(replay_path: Path) -> Path:
         json.dumps(titles, ensure_ascii=False), encoding="utf-8",
     )
     print(f"タイトル: {title}")
-    # Web 由来はプレイヤー名と出典を概要欄に載せる（サイドカーはバックログ投稿でも使う）
+    # Web 由来はプレイヤー名を概要欄に載せる（サイドカーはバックログ投稿でも使う）
     description = build_description(replay_path)
     if description:
         shorts_path.with_suffix(".desc.txt").write_text(description, encoding="utf-8")

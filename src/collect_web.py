@@ -94,17 +94,9 @@ def is_web_replay(path: Path) -> bool:
     return Path(path).parent.resolve() == web_dir().resolve()
 
 
-def source_name(origin: dict) -> str:
-    """概要欄に載せる出典サイトの名前（URL は載せない。2026-12-19〜）。"""
-    return "skill4ltu" if "skill4ltu" in origin.get("page_url", "") else "WoT Record"
-
-
-def build_description(info: BattleInfo, origin: dict) -> str:
-    """Web 由来リプレイの概要欄（プレイヤー名と出典サイト名）。"""
-    return (
-        f"Player: {info.player_name} ({info.region})\n"
-        f"Replay: {source_name(origin)}"
-    )
+def build_description(info: BattleInfo) -> str:
+    """Web 由来リプレイの概要欄（プレイヤー名だけ。出典サイトは載せない。2026-12-19〜）。"""
+    return f"Player: {info.player_name} ({info.region})"
 
 
 def interleave(own: list, web: list, own_per_web: int = 2) -> list:

@@ -103,11 +103,8 @@ class TestLedgerAndCredit:
                      "wot_record:2": {"file": None, "status": "rejected"}}, tmp_path)
         assert json.loads((tmp_path / "collected.json").read_text(encoding="utf-8")) == load_ledger(tmp_path)
         assert origin_for("own.wotreplay", tmp_path) is None
-        origin = origin_for("a.wotreplay", tmp_path)
-        desc = build_description(parse_replay(FIXTURE_REPLAY), origin)
-        assert desc == "Player: PrsimPrsim (ASIA)\nReplay: WoT Record"
-        s4l = build_description(parse_replay(FIXTURE_REPLAY), {"page_url": "https://skill4ltu.eu/replays?id=1"})
-        assert s4l.endswith("Replay: skill4ltu")
+        assert origin_for("a.wotreplay", tmp_path)["page_url"].endswith("/1/t")
+        assert build_description(parse_replay(FIXTURE_REPLAY)) == "Player: PrsimPrsim (ASIA)"
 
 
 class TestInterleave:

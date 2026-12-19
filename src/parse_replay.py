@@ -11,6 +11,7 @@
 
 import datetime
 import json
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -148,7 +149,9 @@ def vehicle_full_name(vehicle_tag: str) -> str:
 
 
 TITLE_LANGS = ("en", "ja")
-TITLE_SEPARATOR = " | "
+TITLE_SEPARATOR = ", "
+LEGACY_TITLE_SEPARATOR = " | "  # 2026-12-19 以前に生成したサイドカー用
+TITLE_HASHTAGS = "#worldoftanks #wot"
 MAX_TITLE_LEN = 100  # YouTube のタイトル上限（超えると invalidTitle で 400。2026-11-19）
 
 
@@ -156,13 +159,20 @@ def fit_title(title: str, max_len: int = MAX_TITLE_LEN) -> str:
     """
     タイトルを max_len 文字以内に収める。
 
-    " | " 区切りの末尾項目（優先度の低い勲章）から順に落とす。
-    先頭項目（車両名）だけでも超える場合は文字数で切り詰める。
+    末尾のハッシュタグは残し、区切りの末尾項目（優先度の低い勲章）から順に落とす。
+    先頭項目（車両名）だけでも超える場合は、ハッシュタグも外して文字数で切り詰める。
     """
-    parts = title.split(TITLE_SEPARATOR)
-    while len(parts) > 1 and len(TITLE_SEPARATOR.join(parts)) > max_len:
+    if len(title) <= max_len:
+        return title
+    m = re.search(r"(?:\s+#\w+)+$", title)
+    tags = m.group(0) if m else ""
+    body = title[:len(title) - len(tags)]
+    sep = LEGACY_TITLE_SEPARATOR if LEGACY_TITLE_SEPARATOR in body else TITLE_SEPARATOR
+    parts = body.split(sep)
+    while len(parts) > 1 and len(sep.join(parts) + tags) > max_len:
         parts.pop()
-    return TITLE_SEPARATOR.join(parts)[:max_len]
+    fitted = sep.join(parts)
+    return fitted + tags if len(fitted + tags) <= max_len else fitted[:max_len]
 
 
 MIN_KILLS_IN_TITLE = 4  # これ未満のキル数はアピールにならないのでタイトルに出さない（2026-11-24）
@@ -182,9 +192,9 @@ def generate_title(info: "BattleInfo", lang: str = "ja") -> str:
     """
     BattleInfo からショート動画用タイトルを生成する（lang: "ja" / "en"）。
 
-    形式: 「タンク名 | ダメージ（簡易表記） | キル数（4キル以上のみ） | 勲章（あれば）」
-    例: 「Leopard 1 | 4.5k Damage | 4kill」（2026-11-24 方針。旧: 車両, キル, ダメ）。
-    区切りは " | "（カンマだと数字の桁区切りと紛れるため。2026-11-13）。
+    形式: 「タンク名, キル数（4キル以上のみ）, ダメージ（簡易表記）, 英雄勲章（あれば） #タグ」
+    例: 「Leopard 1, 4 Kills, 4.5k DMG #worldoftanks #wot」（2026-12-19 方針）。
+    区切りは ", "（" | " だと Tiger I などの I と紛らわしいため）。
     LLM は使わないシンプルな固定テンプレート（LLM 版は 2026-11-24 に比較して見送り）。
     100 文字を超える場合は末尾の勲章から省く（fit_title）。
     車両名はクライアント収録の略称（英字。無ければ公式名）なので言語共通。
@@ -196,11 +206,11 @@ def generate_title(info: "BattleInfo", lang: str = "ja") -> str:
     damage = format_damage(s.damage_dealt)
     show_kills = s.kills >= MIN_KILLS_IN_TITLE
     if lang == "en":
-        parts = [vehicle, f"{damage} Damage"] + ([f"{s.kills}kill"] if show_kills else [])
+        parts = [vehicle] + ([f"{s.kills} Kills"] if show_kills else []) + [f"{damage} DMG"]
     else:
-        parts = [vehicle, f"{damage}ダメージ"] + ([f"{s.kills}キル"] if show_kills else [])
+        parts = [vehicle] + ([f"{s.kills} キル"] if show_kills else []) + [f"{damage} ダメ"]
     parts += notable_medals(s.achievements, lang=lang)
-    return fit_title(TITLE_SEPARATOR.join(parts))
+    return fit_title(f"{TITLE_SEPARATOR.join(parts)} {TITLE_HASHTAGS}")
 
 
 def parse_replay(path: Path) -> BattleInfo:

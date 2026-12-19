@@ -165,42 +165,42 @@ class TestGenerateTitle:
         )
 
     def test_simple_format(self):
-        # 「タンク名 | ダメージ（簡易表記） | キル数（4以上のみ）」（2026-11-24 方針）
-        assert generate_title(self._info([], kills=4)) == "T95 | 2.4kダメージ | 4キル"
+        # 「タンク名, キル数（4以上のみ）, ダメージ（簡易表記） #タグ」（2026-12-19 方針）
+        assert generate_title(self._info([], kills=4)) == "T95, 4 キル, 2.4k ダメ #worldoftanks #wot"
 
     def test_kills_below_threshold_omitted(self):
-        assert generate_title(self._info([], kills=3)) == "T95 | 2.4kダメージ"
-        assert generate_title(self._info([], kills=0)) == "T95 | 2.4kダメージ"
+        assert generate_title(self._info([], kills=3)) == "T95, 2.4k ダメ #worldoftanks #wot"
+        assert generate_title(self._info([], kills=0)) == "T95, 2.4k ダメ #worldoftanks #wot"
 
     def test_medal_appended(self):
         title = generate_title(self._info([self.KOLOBANOV], kills=5))
-        assert title == "T95 | 2.4kダメージ | 5キル | コロバノフ勲章"
+        assert title == "T95, 5 キル, 2.4k ダメ, コロバノフ勲章 #worldoftanks #wot"
 
-    def test_multiple_medals_epic_first(self):
+    def test_battle_hero_medals_not_in_title(self):
         title = generate_title(self._info([self.TOP_GUN, self.KOLOBANOV]))
-        assert title == "T95 | 2.4kダメージ | コロバノフ勲章 | トップガン"
+        assert title == "T95, 2.4k ダメ, コロバノフ勲章 #worldoftanks #wot"
 
     def test_fixture_replay(self, info):
         # "Type58"(crude derivation) ではなく公式表示名 "Type 58"（vehicle_names.json 由来）
-        assert generate_title(info) == "Type 58 | 974ダメージ"
+        assert generate_title(info) == "Type 58, 974 ダメ #worldoftanks #wot"
 
     # ---- 英語タイトル（既定タイトル。2026-11-13 方針） ----
 
     def test_english_format(self):
-        assert generate_title(self._info([], kills=4), lang="en") == "T95 | 2.4k Damage | 4kill"
+        assert generate_title(self._info([], kills=4), lang="en") == "T95, 4 Kills, 2.4k DMG #worldoftanks #wot"
 
     def test_english_kills_below_threshold_omitted(self):
-        assert generate_title(self._info([], kills=3), lang="en") == "T95 | 2.4k Damage"
+        assert generate_title(self._info([], kills=3), lang="en") == "T95, 2.4k DMG #worldoftanks #wot"
 
     def test_english_medals(self):
         title = generate_title(self._info([self.TOP_GUN, self.KOLOBANOV], kills=6), lang="en")
-        assert title == "T95 | 2.4k Damage | 6kill | Kolobanov's Medal | Top Gun"
+        assert title == "T95, 6 Kills, 2.4k DMG, Kolobanov's Medal #worldoftanks #wot"
 
     def test_unknown_vehicle_tag_falls_back_to_crude_derivation(self):
         # vehicle_names.json に無いタグ（新規車両等）は文字列加工にフォールバック
         info = self._info([])
         info.player_vehicle = "usa-A999_Brand_New_Tank"
-        assert generate_title(info) == "Brand New Tank | 2.4kダメージ"
+        assert generate_title(info) == "Brand New Tank, 2.4k ダメ #worldoftanks #wot"
 
 
 class TestFormatDamage:
@@ -243,6 +243,11 @@ class TestFitTitle:
         assert len(fitted) <= 100
         assert fitted == ("AMX 30 prototype | 9 kills | 7,863 damage | Radley-Walters' Medal"
                           " | Lehväslaiho's Medal")
+
+    def test_hashtags_kept_when_dropping_medals(self):
+        title = "AMX 30 prototype, 9 Kills, 7.8k DMG, " + ", ".join(["Radley-Walters' Medal"] * 3) + " #worldoftanks #wot"
+        assert fit_title(title) == (
+            "AMX 30 prototype, 9 Kills, 7.8k DMG, Radley-Walters' Medal, Radley-Walters' Medal #worldoftanks #wot")
 
     def test_single_overlong_item_truncated(self):
         assert fit_title("x" * 150) == "x" * 100

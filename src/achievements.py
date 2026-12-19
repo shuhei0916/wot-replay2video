@@ -39,21 +39,6 @@ EPIC_MEDALS = {
     "medalStark",
 }
 
-# バトルヒーロー勲章（dossiers2 BATTLE_HERO_MEDAL_SET 相当）。エピックほどでは
-# ないが見せ場の根拠になるもの
-BATTLE_HERO_MEDALS = {
-    "warrior",       # トップガン
-    "invader",
-    "sniper",
-    "sniper2",
-    "mainGun",
-    "defender",
-    "steelwall",
-    "supporter",
-    "scout",
-    "evileye",
-}
-
 
 @lru_cache(maxsize=1)
 def _load() -> dict[int, dict]:
@@ -85,37 +70,23 @@ EN_NAMES = {
     "medalTarczay": "Tarczay's Medal",
     "medalBrunoPietro": "Bruno's Medal",
     "medalStark": "Stark's Medal",
-    "warrior": "Top Gun",
-    "invader": "Invader",
-    "sniper": "Sniper",
-    "sniper2": "Tank Sniper",
-    "mainGun": "High Caliber",
-    "defender": "Defender",
-    "steelwall": "Steel Wall",
-    "supporter": "Confederate",
-    "scout": "Scout",
-    "evileye": "Patrol Duty",
 }
 
 
 def notable_medals(achievement_ids: list[int], lang: str = "ja") -> list[str]:
     """
-    勲章 ID のリストから、タイトルに載せる価値のある勲章名を返す（lang: "ja" / "en"）。
+    勲章 ID のリストから、タイトルに載せる英雄勲章（EPIC_MEDALS）の名前を返す（lang: "ja" / "en"）。
 
-    エピック勲章 → バトルヒーロー勲章の順。該当なしなら空リスト。
+    トップガン・大口径などの戦功章（バトルヒーロー）は載せない（2026-12-19〜）。
+    分類は https://wikiwiki.jp/wotanks/BattleHero の「英雄勲章」に合わせてある。
     """
     table = _load()
-    epic, hero = [], []
+    labels = []
     for aid in achievement_ids:
         entry = table.get(aid)
-        if entry is None:
+        if entry is None or entry["name"] not in EPIC_MEDALS:
             continue
-        name = entry["name"]
-        label = EN_NAMES.get(name) if lang == "en" else entry.get("ja")
-        if not label:
-            continue
-        if name in EPIC_MEDALS:
-            epic.append(label)
-        elif name in BATTLE_HERO_MEDALS:
-            hero.append(label)
-    return epic + hero
+        label = EN_NAMES.get(entry["name"]) if lang == "en" else entry.get("ja")
+        if label:
+            labels.append(label)
+    return labels
