@@ -44,7 +44,8 @@ def build_video_metadata(
             うち title と一致する言語（例: 英語タイトルなら "en"）、無ければ "ja"
         publish_at: 予約公開日時（RFC 3339 UTC）。指定時は privacy に関わらず
             private + publishAt になり、YouTube がその時刻に自動公開する
-        description: 動画の説明欄（省略時は付与しない）
+        description: 動画の説明欄（省略時は付与しない）。翻訳側にも同じ文を入れる
+            （空だと、その言語の視聴者には概要欄が空で表示される）
     """
     # 生成済みサイドカー（.txt / .titles.json）が上限超えでも弾かれないよう、ここでも収める
     title = fit_title(title)
@@ -79,7 +80,7 @@ def build_video_metadata(
             )
         body["snippet"]["defaultLanguage"] = default_language
         body["localizations"] = {
-            lang: {"title": t, "description": ""}
+            lang: {"title": t, "description": description or ""}
             for lang, t in localizations.items()
             if lang != default_language
         }

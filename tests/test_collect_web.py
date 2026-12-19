@@ -105,7 +105,9 @@ class TestLedgerAndCredit:
         assert origin_for("own.wotreplay", tmp_path) is None
         origin = origin_for("a.wotreplay", tmp_path)
         desc = build_description(parse_replay(FIXTURE_REPLAY), origin)
-        assert desc == "Player: PrsimPrsim (ASIA)\nReplay: https://wot-record.com/replay/1/t"
+        assert desc == "Player: PrsimPrsim (ASIA)\nReplay: WoT Record"
+        s4l = build_description(parse_replay(FIXTURE_REPLAY), {"page_url": "https://skill4ltu.eu/replays?id=1"})
+        assert s4l.endswith("Replay: skill4ltu")
 
 
 class TestInterleave:

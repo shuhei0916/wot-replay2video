@@ -249,6 +249,13 @@ class TestDefaultLanguageInference:
             "ja": {"title": "T95, 2キル, 2,416ダメージ", "description": ""}
         }
 
+    def test_description_copied_to_localizations(self):
+        body = build_video_metadata(
+            "T95", "public", localizations={"en": "T95", "ja": "T95 日本語"}, description="Player: X",
+        )
+        assert body["snippet"]["description"] == "Player: X"
+        assert body["localizations"]["ja"]["description"] == "Player: X"
+
     def test_legacy_japanese_title_stays_ja(self):
         # 旧バックログ（.txt が日本語）でも従来どおり ja が既定になる
         body = build_video_metadata(
