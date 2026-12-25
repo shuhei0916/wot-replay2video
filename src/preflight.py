@@ -6,7 +6,7 @@
   1b. mod の配置（未配置・古ければ自動配置）
   2. OBS が起動しているか（起動していなければ自動起動）
   3. デスクトップ音声ソースの設定（ミュート・音量・録画トラック割り当て）
-  4. 画面キャプチャソースの存在
+  4. 録画用シーン（obs.scene）に切り替え、WoT を映すキャプチャソースがあるか
   5. テスト録画: 実際に音を鳴らして数秒録画し、音声が記録されるか検証
 
 背景: 2026-06/21〜07/02 の録画が Windows ミキサーの WoT 個別ミュートで
@@ -22,6 +22,7 @@ from pathlib import Path
 
 from src.config import OUTPUT_DIR, find_ffmpeg, find_ffprobe, load_config, wot_client_version, wot_dir
 from src.recorder import connect as obs_connect
+from src.recorder import scene_capture_problems, select_scene
 
 _obs_cfg = load_config().get("obs", {})
 _preflight_cfg = load_config().get("preflight", {})
@@ -136,16 +137,15 @@ def check_audio_settings(client) -> list[str]:
 
 
 def check_video_source(client) -> list[str]:
-    """画面キャプチャ系ソースが存在するか検査する。"""
-    capture_kinds = ("monitor_capture", "window_capture", "game_capture")
+    """
+    録画用のシーン（obs.scene）に切り替え、WoT を映す有効なキャプチャソースがあるか検査する。
+    2026-12-22〜25: 別用途のシーンが選ばれたままで録画が真っ暗になった。
+    """
     try:
-        inputs = client.get_input_list().inputs
+        scene = select_scene(client)
+        return scene_capture_problems(client, scene)
     except Exception as e:
-        return [f"入力一覧を取得できません: {e}"]
-    for i in inputs:
-        if any(k in i["inputKind"] for k in capture_kinds):
-            return []
-    return ["画面キャプチャソースが見つかりません"]
+        return [f"録画用シーンを検査できません: {e}"]
 
 
 def _audio_stats(video_path: str) -> tuple[int | None, float | None]:

@@ -42,8 +42,20 @@ class RecordingEnvironmentError(RuntimeError):
     """録画環境の異常（WoT が前面に出せない等）。バッチは中断すべき。"""
 
 
+class BlackRecordingError(RecordingEnvironmentError):
+    """
+    録画が真っ暗だった（OBS のシーンやキャプチャ対象が違う）。以降も同じになるのでバッチは中断する。
+    2026-12-23〜25: 別用途のシーンが選ばれたままで、6本が真っ暗なまま投稿された。
+    """
+
+
 # 正常録音は ~130-190kbps、無音録画は ~2.3kbps
 MIN_AUDIO_BITRATE = 10_000
+
+# 真っ暗判定: 録画から等間隔に取ったフレームの平均輝度（0-255）の中央値がこれ未満なら真っ暗。
+# 正常な WoT の録画は 70〜115 程度、真っ暗な録画は 0 付近
+BLACK_SAMPLES = 12
+BLACK_MAX_LUMA = 10.0
 
 # mod (mod_shot_logger) のイベント出力先。次のバトルで上書きされるため
 # 録画ごとに <recording>.events.json へスナップショットする
@@ -97,6 +109,49 @@ def _audio_bitrate(video_path: Path) -> int | None:
         return int(r.stdout.strip())
     except ValueError:
         return None
+
+
+def _frame_luma(video_path: Path, t: float) -> float | None:
+    """t 秒のフレームの平均輝度（0-255）。取れなければ None。"""
+    ffmpeg = find_ffmpeg()
+    if ffmpeg is None:
+        return None
+    r = subprocess.run(
+        [ffmpeg, "-v", "error", "-ss", f"{t:.2f}", "-i", str(video_path), "-frames:v", "1",
+         "-vf", "scale=64:36", "-pix_fmt", "gray", "-f", "rawvideo", "-"],
+        capture_output=True, timeout=60,
+    )
+    if r.returncode != 0 or not r.stdout:
+        return None
+    return sum(r.stdout) / len(r.stdout)
+
+
+def recording_brightness(video_path: Path, samples: int = BLACK_SAMPLES) -> float | None:
+    """録画から等間隔に取ったフレームの平均輝度の中央値。検査できなければ None。"""
+    duration = _video_duration(video_path)
+    if not duration:
+        return None
+    lumas = [
+        v for k in range(samples)
+        if (v := _frame_luma(video_path, duration * (k + 0.5) / samples)) is not None
+    ]
+    if not lumas:
+        return None
+    lumas.sort()
+    return lumas[len(lumas) // 2]
+
+
+def check_not_black(video_path: Path) -> None:
+    """録画が真っ暗なら BlackRecordingError（録画は消さない。原因を見られるように残す）。"""
+    luma = recording_brightness(video_path)
+    if luma is None:
+        print("警告: 録画の明るさを検査できませんでした")
+        return
+    if luma < BLACK_MAX_LUMA:
+        raise BlackRecordingError(
+            f"録画が真っ暗です (輝度 {luma:.1f} < {BLACK_MAX_LUMA}): {video_path}\n"
+            "OBS のシーン（config の obs.scene）とキャプチャ対象のウィンドウを確認してください"
+        )
 
 
 def _remux_faststart(src: Path) -> Path:
@@ -224,7 +279,11 @@ def record_replay(replay_path: Path) -> Path:
             )
 
         print(f"[3/5] 録画開始 → {out_path.name}")
-        rec_client = start_recording()
+        try:
+            rec_client = start_recording()
+        except RuntimeError as e:
+            # シーンに WoT のキャプチャが無い等。以降の録画も同じになるのでバッチを止める
+            raise RecordingEnvironmentError(str(e)) from e
         rec_start_epoch = time.time()
 
         if capture_mode != "window" and not is_wot_foreground():
@@ -265,6 +324,9 @@ def record_replay(replay_path: Path) -> Path:
             f"録画が無音です (audio bitrate={bitrate} bps): {out_path}\n"
             "Windows ミキサーの WoT 個別ミュート・OBS の音声設定を確認してください"
         )
+
+    # 真っ暗録画ガード: シーンやキャプチャ対象の取り違え（2026-12-23〜25 の事故）
+    check_not_black(out_path)
 
     # サイドカー保存: 録画開始 epoch と mod イベントのスナップショット。
     # これがあれば後からでも mod ベースのハイライト検出を再実行できる

@@ -3,6 +3,7 @@ obs:
   port: 4455
   password: ""               # OBS の obs-websocket パスワード
   capture: "window"          # window: WoTウィンドウキャプチャ(前面不要) / monitor: 画面全体(前面必須)
+  scene: ""                # 録画に使う OBS のシーン名。録画のたびにこのシーンへ切り替え、WoT のキャプチャがあるか検査する（空なら今のシーン）
   # exe: "C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe"  # 自動起動に使う OBS のパス
 
 wot:

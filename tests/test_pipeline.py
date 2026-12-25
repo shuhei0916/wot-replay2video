@@ -146,3 +146,26 @@ class TestModNotLoaded:
         monkeypatch.setattr(pipeline, "load_config", lambda: {})
         monkeypatch.setattr(pipeline, "make_highlight_shorts", lambda *_: None)
         assert pipeline.process_replay(tmp_path / "r.wotreplay") == rec
+
+
+class TestCheckNotBlack:
+    def test_black_raises_environment_error(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(pipeline, "recording_brightness", lambda _: 0.4)
+        with pytest.raises(pipeline.BlackRecordingError):
+            pipeline.check_not_black(tmp_path / "r.mp4")
+        assert issubclass(pipeline.BlackRecordingError, pipeline.RecordingEnvironmentError)
+
+    def test_normal_passes(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(pipeline, "recording_brightness", lambda _: 75.0)
+        pipeline.check_not_black(tmp_path / "r.mp4")
+
+    def test_unknown_only_warns(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setattr(pipeline, "recording_brightness", lambda _: None)
+        pipeline.check_not_black(tmp_path / "r.mp4")
+        assert "検査できません" in capsys.readouterr().out
+
+    def test_median_of_samples(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(pipeline, "_video_duration", lambda _: 120.0)
+        vals = iter([0.0, 80.0, 90.0, 85.0, 0.0])
+        monkeypatch.setattr(pipeline, "_frame_luma", lambda *_: next(vals))
+        assert pipeline.recording_brightness(tmp_path / "r.mp4", samples=5) == 80.0
